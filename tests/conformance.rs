@@ -83,3 +83,34 @@ async fn websocket_dispatches_the_same_command() {
     client.close(None).await.unwrap();
     task.await.unwrap().unwrap();
 }
+
+#[cfg(feature = "ipc")]
+#[tokio::test]
+async fn connected_ipc_dispatches_the_same_command() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (server, mut client) = tokio::io::duplex(1024);
+    let task = tokio::spawn(async move { remakelive_host::ipc::serve(server, &host(), 256).await });
+    client
+        .write_all(format!("{ADD}\n").as_bytes())
+        .await
+        .unwrap();
+    client.shutdown().await.unwrap();
+    let mut reply = String::new();
+    client.read_to_string(&mut reply).await.unwrap();
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        reply.trim(),
+        rpc::handle(&host(), ADD.as_bytes()).await.to_string()
+    );
+}
+
+#[cfg(feature = "http")]
+#[tokio::test]
+async fn http_rejects_public_listeners_before_serving() {
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let result = remakelive_host::http::serve(listener, axum::Router::new(), async {}).await;
+    assert_eq!(
+        result.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+}

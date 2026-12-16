@@ -24,3 +24,22 @@ test('a stale client cannot remove a newer bridge', () => {
   expect(Reflect.get(target,'__webview_on_message__')).toBeFunction();
   current.close();
 });
+
+test('a stale session probe cannot reopen a detached socket after reattachment', async () => {
+  const {createWebSocketTransport} = await import('../client/index.ts');
+  const probes: Array<(state:'expired'|'ok')=>void> = [];
+  let opens = 0;
+  const socket = createWebSocketTransport({
+    url: 'ws://127.0.0.1',
+    session: {probe: () => new Promise(resolve => probes.push(resolve))},
+    socket() { opens++; throw new Error('unexpected connection'); },
+  });
+  const old = socket.connect();
+  socket.detach();
+  const next = socket.connect();
+  probes[0]('ok');
+  await expect(old).rejects.toThrow('cancelled');
+  probes[1]('expired');
+  await expect(next).rejects.toThrow('expired');
+  expect(opens).toBe(0);
+});
