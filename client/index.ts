@@ -3,7 +3,10 @@ export type { ControlTransport };
 export * from './websocket.js';
 
 type Receive = (raw: string) => void;
-interface Bridge {
+declare global {
+  interface Window extends Bridge {}
+}
+export interface Bridge {
   ipc?: {postMessage(message: string): void};
   __webview_on_message__?: Receive;
 }
@@ -39,7 +42,13 @@ export function createClient(transport: ControlTransport, timeout = 15000) {
   function rejectAll(reason: string) {
     for (const finish of pending.values()) finish(new Error(reason));
   }
+  // A preconnected transport may flush its bounded startup queue during attach.
+  let attaching = true;
   function emit(topic: string, data: unknown) {
+    if (attaching) {
+      queueMicrotask(() => emit(topic, data));
+      return;
+    }
     for (const listener of topics.get(topic) ?? []) listener(data);
   }
   transport.attach(raw => {
@@ -50,6 +59,7 @@ export function createClient(transport: ControlTransport, timeout = 15000) {
     else if (message.method === 'event.gap') emit('event.gap', message.params);
     else pending.get(message.id)?.(message.error ? new Error(message.error.message) : undefined, message.result);
   }, rejectAll, () => emit('event.gap', {lost: 0, resync: true}));
+  attaching = false;
   return {
     invoke<T = unknown>(method: string, params: unknown = {}): Promise<T> {
       return new Promise((resolve, reject) => {

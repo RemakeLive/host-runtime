@@ -1,0 +1,14 @@
+[package]
+name = "remakelive-webview"
+version = "0.1.1"
+edition = "2021"
+license = "MIT"
+rust-version = "1.100"
+description = "Native WebView embedding for RemakeLive Host"
+
+[dependencies]
+wry = "0.57.3"
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18.2"

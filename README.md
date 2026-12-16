@@ -12,7 +12,7 @@ A Rust command registry with optional transports and a TypeScript client. An app
 
 ```toml
 [dependencies]
-remakelive-host = { git = "https://github.com/RemakeLive/host-runtime", tag = "v0.1.0", features = ["stdio"] }
+remakelive-host = { git = "https://github.com/RemakeLive/host-runtime", tag = "v0.1.1", features = ["stdio"] }
 ```
 
 Register async commands with `HostBuilder::new(state).command(name, handler).build()` or implement `Dispatch`. The protocol accepts individual JSON-RPC requests with string or numeric IDs. Use `rpc::serve` for bounded newline-delimited streams, `ipc` for connected pipes or Unix sockets in a private runtime directory, and `testkit` for in-process calls. For HTTP, supply an Axum router. Authorize before calling `websocket::upgrade`. Events are opt-in. Forward subscriber lag as `events::gap` so clients can refresh their state.
@@ -20,7 +20,7 @@ Register async commands with `HostBuilder::new(state).command(name, handler).bui
 ## Client
 
 ```sh
-bun add https://github.com/RemakeLive/host-runtime/releases/download/v0.1.0/remakelive-host-0.1.0.tgz
+bun add https://github.com/RemakeLive/host-runtime/releases/download/v0.1.1/remakelive-host-0.1.1.tgz
 ```
 
 ```ts
@@ -37,3 +37,7 @@ For a WebView use `createWebViewTransport(window)` with Wry IPC and deliver repl
 ## Verify and package
 
 Run `cargo test --locked --features ipc,stdio,http,websocket,testkit` and `cargo check --locked --all-features --all-targets`. Run `bun install --frozen-lockfile && bun run build && bun test && bun pm pack` to produce the client release.
+
+## Mixed workspaces
+
+When one workspace builds both graphical and headless binaries, depend on `remakelive-webview` directly in the desktop package. Enabling the convenience `webview` feature on the shared host unifies that feature across Cargo workspace members. The separate package keeps headless library tests independent of GTK and Wry.

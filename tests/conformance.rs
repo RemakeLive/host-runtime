@@ -81,6 +81,7 @@ async fn websocket_dispatches_the_same_command() {
         rpc::handle(&host(), ADD.as_bytes()).await.to_string()
     );
     client.close(None).await.unwrap();
+    assert!(matches!(client.next().await, Some(Ok(Message::Close(_)))));
     task.await.unwrap().unwrap();
 }
 
@@ -113,4 +114,23 @@ async fn http_rejects_public_listeners_before_serving() {
         result.unwrap_err().kind(),
         std::io::ErrorKind::PermissionDenied
     );
+}
+
+#[cfg(all(feature = "ipc", unix))]
+#[tokio::test]
+async fn concurrent_binds_preserve_the_first_listener() {
+    use remakelive_host::ipc::bind_private;
+    let dir = std::env::temp_dir().join(format!("host-socket-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("ipc");
+    let (a, b) = tokio::join!(bind_private(&path), bind_private(&path));
+    let (listener, error) = match (a, b) {
+        (Ok(listener), Err(error)) | (Err(error), Ok(listener)) => (listener, error),
+        _ => panic!("expected one owner"),
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+    let _client = tokio::net::UnixStream::connect(&path).await.unwrap();
+    listener.accept().await.unwrap();
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }

@@ -43,3 +43,36 @@ test('a stale session probe cannot reopen a detached socket after reattachment',
   await expect(next).rejects.toThrow('expired');
   expect(opens).toBe(0);
 });
+
+test('subscribers receive buffered startup events and gaps', async () => {
+  const client = createClient({
+    send() {},
+    detach() {},
+    attach(receive, _, gap) {
+      receive(JSON.stringify({jsonrpc:'2.0',method:'event',params:{topic:'tick',data:42}}));
+      gap();
+    },
+  });
+  const seen: unknown[] = [];
+  client.on('tick', data => seen.push(data));
+  client.on('event.gap', data => seen.push(data));
+  await Promise.resolve();
+  expect(seen).toEqual([42,{lost:0,resync:true}]);
+  client.close();
+});
+
+test('automatic retry survives a failed probe and stops on expiration', async () => {
+  const {createWebSocketTransport} = await import('../client/index.ts');
+  let attempts = 0;
+  const socket = createWebSocketTransport({
+    url:'ws://127.0.0.1',
+    session: {probe: async () => {
+      if (++attempts === 1) throw new Error('offline');
+      return 'expired';
+    }},
+  });
+  await expect(socket.connect()).rejects.toThrow('unavailable');
+  await Bun.sleep(650);
+  expect(attempts).toBe(2);
+  socket.detach();
+});

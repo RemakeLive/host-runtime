@@ -16,4 +16,4 @@ pub mod testkit;
 #[cfg(feature = "websocket")]
 pub mod websocket;
 #[cfg(feature = "webview")]
-pub mod webview;
+pub use remakelive_webview as webview;

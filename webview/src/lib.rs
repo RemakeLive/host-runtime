@@ -1,4 +1,8 @@
 //! Wry embedding on the UI thread. Navigation and origin policy stay with the caller.
+#![forbid(unsafe_code)]
+#[cfg(target_os = "linux")]
+pub use gtk as gtk3;
+pub use wry;
 use wry::{WebView, WebViewBuilder};
 pub fn child<'a, W: raw_window_handle::HasWindowHandle>(
     builder: WebViewBuilder<'a>,
@@ -15,5 +19,14 @@ pub fn gtk<'a, W: gtk::prelude::IsA<gtk::Container>>(
     builder.build_gtk(container)
 }
 pub fn bridge(builder: WebViewBuilder<'_>, receive: impl Fn(&str) + 'static) -> WebViewBuilder<'_> {
-    builder.with_ipc_handler(move |request| receive(request.body()))
+    request_bridge(builder, move |request| receive(request.body()))
+}
+
+/// Exposes the request URI when available. Restrict frame navigation separately,
+/// since a platform may attribute subframe messages to the main document.
+pub fn request_bridge(
+    builder: WebViewBuilder<'_>,
+    receive: impl Fn(wry::http::Request<String>) + 'static,
+) -> WebViewBuilder<'_> {
+    builder.with_ipc_handler(receive)
 }

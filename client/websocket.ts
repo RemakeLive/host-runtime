@@ -41,6 +41,15 @@ export function createWebSocketTransport(options: {
   let disconnected: ((reason: string) => void) | undefined;
   let reconnected: (() => void) | undefined;
 
+  function scheduleRetry(ticket: number) {
+    if (options.autoReconnect === false || stopped || ticket !== generation || retry !== undefined) return;
+    const delay = Math.min(30_000, 500 * 2 ** Math.min(failures++, 6));
+    retry = setTimeout(() => {
+      retry = undefined;
+      if (!stopped && ticket === generation) void connect().catch(() => {});
+    }, delay);
+  }
+
   function connect(): Promise<void> {
     const ticket = ++generation;
     clearTimeout(retry); retry = undefined;
@@ -99,18 +108,17 @@ export function createWebSocketTransport(options: {
         options.status?.('Disconnected. Reconnecting…');
         disconnected?.('connection lost; accepted operations may still complete');
         reject(new Error('Local host unavailable or pairing expired'));
-        if (options.autoReconnect === false) return;
-        const delay = Math.min(30_000, 500 * 2 ** Math.min(failures++, 6));
-        retry = setTimeout(() => { retry = undefined; void connect().catch(() => {}); }, delay);
+        scheduleRetry(ticket);
       };
       current.onerror = () => { if (socket === current && !stopped) current.close(); };
     });
     if (!options.session) return open();
-    return options.session.probe().then((state) => {
+    return options.session.probe().catch(() => 'unavailable' as const).then((state) => {
       if (stopped || ticket !== generation) throw new Error('Local browser connection cancelled');
       if (state === 'ok') return open();
       options.sessionState?.(state);
       options.status?.(state === 'expired' ? 'Pairing expired. Pair again to continue.' : 'Local host unavailable.');
+      if (state === 'unavailable') scheduleRetry(ticket);
       throw new LocalSessionError(state);
     });
   }

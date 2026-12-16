@@ -3,32 +3,37 @@
 /// A socket created by `bind` takes its mode from the umask, so binding to
 /// the final path and calling `chmod` afterwards leaves a window in which
 /// another local user can connect. Instead the socket is bound under a
-/// private temporary name, restricted to `0600`, and only then renamed into
+/// private temporary name, restricted to `0600`, and only then linked into
 /// place. A failure at any step aborts startup rather than serving an open
-/// socket.
+/// socket. Use a private runtime directory owned by the current user.
 #[cfg(unix)]
 pub async fn bind_private(path: &std::path::Path) -> std::io::Result<tokio::net::UnixListener> {
     use std::os::unix::fs::PermissionsExt;
 
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     let mut staging = path.as_os_str().to_owned();
-    staging.push(format!(".{}.tmp", std::process::id()));
+    staging.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let staging = std::path::PathBuf::from(staging);
-    let _ = tokio::fs::remove_file(&staging).await;
     let listener = tokio::net::UnixListener::bind(&staging)?;
     let restricted = async {
         tokio::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600)).await?;
-        // `rename` over an existing socket would silently replace a foreign
-        // owner, so keep the `AddrInUse` contract of a direct bind.
-        if tokio::fs::try_exists(path).await.unwrap_or(false) {
-            return Err(std::io::Error::from(std::io::ErrorKind::AddrInUse));
-        }
-        tokio::fs::rename(&staging, path).await
+        // Publish atomically without replacing an existing endpoint.
+        tokio::fs::hard_link(&staging, path).await.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                std::io::Error::from(std::io::ErrorKind::AddrInUse)
+            } else {
+                error
+            }
+        })
     }
     .await;
-    if let Err(error) = restricted {
-        let _ = tokio::fs::remove_file(&staging).await;
-        return Err(error);
-    }
+    let _ = tokio::fs::remove_file(&staging).await;
+    restricted?;
     Ok(listener)
 }
 /// Wrap a connected Unix socket or authorized Windows named pipe.

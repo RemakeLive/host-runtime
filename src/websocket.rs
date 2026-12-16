@@ -64,6 +64,10 @@ pub async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 socket.send(Message::Text(response.into())).await?;
             }
             Message::Ping(_) | Message::Pong(_) => socket.flush().await?,
+            Message::Close(_) => {
+                socket.flush().await?;
+                break;
+            }
             _ => break,
         }
     }

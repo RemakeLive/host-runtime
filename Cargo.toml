@@ -1,6 +1,6 @@
 [package]
 name = "remakelive-host"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 rust-version = "1.100"
@@ -12,7 +12,7 @@ ipc = ["tokio/net", "tokio/fs"]
 stdio = ["tokio/io-std"]
 websocket = ["dep:tokio-tungstenite", "dep:hyper", "dep:hyper-util", "dep:futures-util"]
 http = ["dep:axum"]
-webview = ["dep:wry", "dep:raw-window-handle", "dep:gtk"]
+webview = ["dep:remakelive-webview"]
 testkit = []
 
 [dependencies]
@@ -23,8 +23,7 @@ futures-util = { version = "0.3", features = ["sink"], optional = true }
 hyper = { version = "1", features = ["server","http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 axum = { version = "0.8.9", optional = true }
-wry = { version = "0.57.3", optional = true }
-raw-window-handle = { version = "0.6", optional = true }
+remakelive-webview = { path = "webview", optional = true }
 
 [[example]]
 name = "headless"
@@ -38,5 +37,7 @@ required-features = ["http","websocket"]
 name = "desktop"
 required-features = ["webview"]
 
-[target.'cfg(target_os = "linux")'.dependencies]
-gtk = {version="0.18.2",optional=true}
+[workspace]
+members = ["webview"]
+default-members = ["."]
+resolver = "2"
