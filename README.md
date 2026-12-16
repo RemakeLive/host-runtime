@@ -1,0 +1,39 @@
+# RemakeLive Host
+
+A Rust command registry with optional transports and a TypeScript client. An application owns its event loop, authorization, state and shutdown. No GUI dependency is required for the default build.
+
+## Try the sample applications
+
+- Run `cargo run --example browser --features http,websocket` and open the printed loopback URL. This echo demo checks Origin. Add session authentication and authorization before exposing application data.
+- Run `cargo run --example headless --features stdio` and send one line such as `{"jsonrpc":"2.0","id":1,"method":"echo","params":"hello"}`.
+- On Linux with GTK3 and WebKitGTK 4.1, run `cargo run --example desktop --features webview`. Only bridge trusted documents. Validate navigation and iframe access in your application.
+
+## Embed
+
+```toml
+[dependencies]
+remakelive-host = { git = "https://github.com/RemakeLive/host-runtime", tag = "v0.1.0", features = ["stdio"] }
+```
+
+Register async commands with `HostBuilder::new(state).command(name, handler).build()` or implement `Dispatch`. The protocol accepts individual JSON-RPC requests with string or numeric IDs. Use `rpc::serve` for bounded newline-delimited streams, `ipc` for connected pipes or Unix sockets in a private runtime directory, and `testkit` for in-process calls. For HTTP, supply an Axum router. Authorize before calling `websocket::upgrade`. Events are opt-in. Forward subscriber lag as `events::gap` so clients can refresh their state.
+
+## Client
+
+```sh
+bun add https://github.com/RemakeLive/host-runtime/releases/download/v0.1.0/remakelive-host-0.1.0.tgz
+```
+
+```ts
+import {createClient, createWebSocketTransport} from '@remakelive/host'
+const transport = createWebSocketTransport({url: 'ws://' + location.host + '/ws'})
+await transport.connect()
+const client = createClient(transport)
+console.log(await client.invoke('echo', 'hello'))
+client.close()
+```
+
+For a WebView use `createWebViewTransport(window)` with Wry IPC and deliver replies as JSON strings to `window.__webview_on_message__`. Vue 3 users can use `useHost` and `useHostEvent` from `@remakelive/host/vue` within an active effect scope. Each client owns its transport. Disconnect rejects pending calls without replay.
+
+## Verify and package
+
+Run `cargo test --locked --features ipc,stdio,http,websocket,testkit` and `cargo check --locked --all-features --all-targets`. Run `bun install --frozen-lockfile && bun run build && bun test && bun pm pack` to produce the client release.

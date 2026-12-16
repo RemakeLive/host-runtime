@@ -1,0 +1,1 @@
+{"compilerOptions":{"strict":true,"target":"ES2022","module":"NodeNext","declaration":true,"outDir":"dist","rootDir":"client","skipLibCheck":true},"include":["client/*.ts"]}

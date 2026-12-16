@@ -1,0 +1,85 @@
+use remakelive_host::{events::Events, rpc, Dispatch, HostBuilder};
+use serde_json::json;
+
+fn host() -> impl Dispatch {
+    HostBuilder::new(3)
+        .command("add", |state, params| async move {
+            Ok(json!(*state + params.as_i64().ok_or("expected integer")?))
+        })
+        .build()
+}
+const ADD: &str = r#"{"jsonrpc":"2.0","method":"add","id":1,"params":4}"#;
+#[tokio::test]
+async fn framing_recovers_after_invalid_and_oversized_requests() {
+    let input = format!("{}\n{{\n{ADD}\n", "x".repeat(300));
+    let mut out = Vec::new();
+    rpc::serve(input.as_bytes(), &mut out, &host(), 256)
+        .await
+        .unwrap();
+    let values: Vec<serde_json::Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(values[0]["error"]["code"], -32600);
+    assert_eq!(values[1]["error"]["code"], -32700);
+    assert_eq!(values[2]["result"], 7);
+}
+#[cfg(feature = "testkit")]
+#[tokio::test]
+async fn direct_calls_share_wire_semantics() {
+    use remakelive_host::testkit::invoke;
+    assert_eq!(
+        invoke(&host(), "add", json!(4)).await,
+        rpc::handle(&host(), ADD.as_bytes()).await
+    );
+    assert_eq!(
+        invoke(&host(), "missing", json!(null)).await["error"]["code"],
+        -32601
+    );
+    assert_eq!(
+        invoke(&host(), "add", json!("bad")).await["error"]["code"],
+        -32000
+    );
+}
+#[tokio::test]
+async fn bounded_events_report_loss() {
+    let events = Events::new(1);
+    let mut rx = events.subscribe();
+    for i in 0..2 {
+        events.emit("tick", json!(i));
+    }
+    assert!(matches!(
+        rx.recv().await,
+        Err(tokio::sync::broadcast::error::RecvError::Lagged(1))
+    ));
+    assert_eq!(rx.recv().await.unwrap()["params"]["data"], 1);
+}
+#[cfg(feature = "websocket")]
+#[tokio::test]
+async fn websocket_dispatches_the_same_command() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{
+        tungstenite::{protocol::Role, Message},
+        WebSocketStream,
+    };
+    let (a, b) = tokio::io::duplex(1024);
+    let server = WebSocketStream::from_raw_socket(a, Role::Server, None).await;
+    let mut client = WebSocketStream::from_raw_socket(b, Role::Client, None).await;
+    let task =
+        tokio::spawn(async move { remakelive_host::websocket::serve(server, &host(), 256).await });
+    client.send(Message::Text(ADD.into())).await.unwrap();
+    assert_eq!(
+        client
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap()
+            .as_str(),
+        rpc::handle(&host(), ADD.as_bytes()).await.to_string()
+    );
+    client.close(None).await.unwrap();
+    task.await.unwrap().unwrap();
+}
