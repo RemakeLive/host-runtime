@@ -96,3 +96,55 @@ pub async fn write<W: AsyncWrite + Unpin>(
     writer.write_all(&data).await?;
     writer.flush().await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+
+    #[tokio::test]
+    async fn capped_line_resumes_after_a_pending_read_is_dropped() {
+        let (read, mut write) = tokio::io::duplex(64);
+        let mut reader = tokio::io::BufReader::with_capacity(4, read);
+        let mut frame = CappedLine::new(16);
+
+        write.write_all(b"frag").await.unwrap();
+        {
+            let mut pending = std::pin::pin!(frame.read(&mut reader));
+            assert!(pending
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
+        }
+
+        write.write_all(b"ment\nnext\n").await.unwrap();
+        assert_eq!(frame.read(&mut reader).await.unwrap(), Some(LineOutcome::Ok));
+        assert_eq!(frame.as_bytes(), b"fragment\n");
+        assert_eq!(frame.read(&mut reader).await.unwrap(), Some(LineOutcome::Ok));
+        assert_eq!(frame.as_bytes(), b"next\n");
+    }
+
+    #[tokio::test]
+    async fn capped_line_retains_id_prefix_and_preserves_the_next_frame_at_the_cap() {
+        let mut frame = CappedLine::new(320);
+        let mut input = vec![b'a'; 319];
+        input.push(b'\n'); // The newline counts toward the limit.
+        let mut oversized = br#"{"jsonrpc":"2.0","id":91,"method":"test","params":"#.to_vec();
+        oversized.resize(320, b'x');
+        input.extend_from_slice(&oversized);
+        input.extend_from_slice(b"\nready\n");
+        let mut reader = tokio::io::BufReader::with_capacity(64, input.as_slice());
+
+        assert_eq!(frame.read(&mut reader).await.unwrap(), Some(LineOutcome::Ok));
+        assert_eq!(frame.as_bytes().len(), 320);
+        assert_eq!(frame.read(&mut reader).await.unwrap(), Some(LineOutcome::TooLarge));
+        assert_eq!(frame.as_bytes(), &oversized[..ID_PREFIX_RECOVERY_BYTES]);
+        assert!(frame.as_bytes().starts_with(br#"{"jsonrpc":"2.0","id":91,"#));
+        assert_eq!(frame.read(&mut reader).await.unwrap(), Some(LineOutcome::Ok));
+        assert_eq!(frame.as_bytes(), b"ready\n");
+        assert_eq!(frame.read(&mut reader).await.unwrap(), None);
+    }
+}
