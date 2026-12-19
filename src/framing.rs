@@ -121,9 +121,15 @@ mod tests {
         }
 
         write.write_all(b"ment\nnext\n").await.unwrap();
-        assert_eq!(frame.read(&mut reader).await.unwrap(), Some(LineOutcome::Ok));
+        assert_eq!(
+            frame.read(&mut reader).await.unwrap(),
+            Some(LineOutcome::Ok)
+        );
         assert_eq!(frame.as_bytes(), b"fragment\n");
-        assert_eq!(frame.read(&mut reader).await.unwrap(), Some(LineOutcome::Ok));
+        assert_eq!(
+            frame.read(&mut reader).await.unwrap(),
+            Some(LineOutcome::Ok)
+        );
         assert_eq!(frame.as_bytes(), b"next\n");
     }
 
@@ -138,12 +144,23 @@ mod tests {
         input.extend_from_slice(b"\nready\n");
         let mut reader = tokio::io::BufReader::with_capacity(64, input.as_slice());
 
-        assert_eq!(frame.read(&mut reader).await.unwrap(), Some(LineOutcome::Ok));
+        assert_eq!(
+            frame.read(&mut reader).await.unwrap(),
+            Some(LineOutcome::Ok)
+        );
         assert_eq!(frame.as_bytes().len(), 320);
-        assert_eq!(frame.read(&mut reader).await.unwrap(), Some(LineOutcome::TooLarge));
+        assert_eq!(
+            frame.read(&mut reader).await.unwrap(),
+            Some(LineOutcome::TooLarge)
+        );
         assert_eq!(frame.as_bytes(), &oversized[..ID_PREFIX_RECOVERY_BYTES]);
-        assert!(frame.as_bytes().starts_with(br#"{"jsonrpc":"2.0","id":91,"#));
-        assert_eq!(frame.read(&mut reader).await.unwrap(), Some(LineOutcome::Ok));
+        assert!(frame
+            .as_bytes()
+            .starts_with(br#"{"jsonrpc":"2.0","id":91,"#));
+        assert_eq!(
+            frame.read(&mut reader).await.unwrap(),
+            Some(LineOutcome::Ok)
+        );
         assert_eq!(frame.as_bytes(), b"ready\n");
         assert_eq!(frame.read(&mut reader).await.unwrap(), None);
     }
