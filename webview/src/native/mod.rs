@@ -8,6 +8,7 @@ pub type AssetResponse = http::Response<Cow<'static, [u8]>>;
 type Protocol = Rc<dyn Fn(http::Request<Vec<u8>>) -> AssetResponse>;
 type Navigation = Rc<dyn Fn(&str) -> bool>;
 type Message = Rc<dyn Fn(http::Request<String>)>;
+type Download = Rc<dyn Fn(String, &mut PathBuf) -> bool>;
 type Load = Rc<dyn Fn(PageLoad, &str)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,7 +21,8 @@ pub enum PageLoad {
 /// embedded credentials. This is a *default* admission rule, not a substitute
 /// for the caller's allowlist or a frame capability.
 fn valid_target(uri: &str) -> bool {
-    let Ok(uri) = uri.parse::<http::Uri>() else {
+    let raw = uri.split_once('#').map_or(uri, |(head, _)| head);
+    let Ok(uri) = raw.parse::<http::Uri>() else {
         return false;
     };
     uri.scheme_str().is_some() && uri.authority().is_some_and(|a| !a.as_str().contains('@'))
@@ -36,6 +38,10 @@ pub struct ViewConfig {
     pub(crate) page_load: Option<Load>,
     pub(crate) protocols: BTreeMap<String, Protocol>,
     pub(crate) devtools: bool,
+    pub(crate) focused: bool,
+    pub(crate) bounds: Option<crate::Rect>,
+    pub(crate) download: Option<Download>,
+    pub(crate) invalid: bool,
     pub(crate) autoplay: bool,
     pub(crate) data_dir: Option<PathBuf>,
 }
@@ -51,6 +57,10 @@ impl ViewConfig {
             page_load: None,
             protocols: BTreeMap::new(),
             devtools: false,
+            focused: true,
+            bounds: None,
+            download: None,
+            invalid: false,
             autoplay: false,
             data_dir: None,
         }
@@ -82,13 +92,7 @@ impl ViewConfig {
         respond: impl Fn(http::Request<Vec<u8>>) -> AssetResponse + 'static,
     ) -> Result<Self> {
         // Never allow an app to intercept the browser's ambient network schemes.
-        if scheme.len() > 48
-            || !scheme.starts_with("remake-") && !scheme.starts_with("tiktools")
-            || !scheme
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-            || self.protocols.contains_key(scheme)
-        {
+        if !valid_scheme(scheme) || self.protocols.contains_key(scheme) {
             return Err("invalid or duplicate application scheme".into());
         }
         self.protocols.insert(scheme.to_owned(), Rc::new(respond));
@@ -126,11 +130,18 @@ impl ViewConfig {
         )
     }
     fn check(&self) -> Result<()> {
-        if !(self.navigation)(&self.url) {
+        if self.invalid || !(self.navigation)(&self.url) {
             return Err("initial URL denied".into());
         }
         Ok(())
     }
+}
+pub(crate) fn valid_scheme(scheme: &str) -> bool {
+    scheme.len() <= 48
+        && (scheme.starts_with("remake-") || scheme.starts_with("tiktools"))
+        && scheme
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 pub(crate) fn denied() -> AssetResponse {
     http::Response::builder()
@@ -144,7 +155,7 @@ pub(crate) fn deliver_message(config: &ViewConfig, source: &str, message: String
         return;
     };
     if config.bridge_token.is_empty()
-        || message.len() > 1024 * 1024
+        || message.len() > 8 * 1024 * 1024
         || !(config.navigation)(source)
         || !(config.message_admission)(source)
     {
@@ -199,7 +210,7 @@ mod tests {
         deliver_message(
             &c,
             "https://example.test/",
-            format!("{}{}", c.bridge_token, "x".repeat(1024 * 1024 + 1)),
+            format!("{}{}", c.bridge_token, "x".repeat(8 * 1024 * 1024 + 1)),
         );
         deliver_message(&c, "https://example.test/", "untrusted frame".into());
         deliver_message(

@@ -1,5 +1,14 @@
 use super::*;
+use crate::windowing::{
+    dpi::PhysicalSize,
+    event::{ElementState, KeyEvent, WindowEvent},
+    keyboard::{KeyCode, PhysicalKey},
+    window::{WindowAttributes, WindowId},
+    NativeEvents,
+};
 use gtk::{gio, glib, prelude::*};
+use std::sync::atomic::{AtomicU64, Ordering};
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 use javascriptcore::ValueExt;
 use webkit2gtk::PermissionRequestExt;
 use webkit2gtk::{
@@ -13,6 +22,7 @@ use webkit2gtk::{
 };
 
 pub struct DesktopWindow {
+    id: WindowId,
     window: gtk::Window,
     content: gtk::Box,
 }
@@ -33,7 +43,116 @@ impl DesktopWindow {
             gtk::main_quit();
             glib::Propagation::Stop
         });
-        Ok(Self { window, content })
+        Ok(Self {
+            id: WindowId::from(NEXT_ID.fetch_add(1, Ordering::Relaxed)),
+            window,
+            content,
+        })
+    }
+    pub fn default_attributes() -> WindowAttributes {
+        WindowAttributes::default()
+    }
+    pub(crate) fn from_attributes(attrs: WindowAttributes, events: NativeEvents) -> Result<Self> {
+        if !gtk::is_initialized_main_thread() {
+            return Err("GTK main thread required".into());
+        }
+        let this = Self {
+            id: WindowId::from(NEXT_ID.fetch_add(1, Ordering::Relaxed)),
+            window: gtk::Window::new(gtk::WindowType::Toplevel),
+            content: gtk::Box::new(gtk::Orientation::Vertical, 0),
+        };
+        this.window.add(&this.content);
+        this.content.show();
+        this.window.set_title(&attrs.title);
+        this.window
+            .set_default_size(attrs.size.width as i32, attrs.size.height as i32);
+        this.window.set_resizable(attrs.resizable);
+        if let Some(min) = attrs.min {
+            this.window
+                .set_size_request(min.width as i32, min.height as i32)
+        }
+        if let Some(icon) = attrs.icon {
+            let bytes = glib::Bytes::from_owned(icon.rgba);
+            let pix = gtk::gdk_pixbuf::Pixbuf::from_bytes(
+                &bytes,
+                gtk::gdk_pixbuf::Colorspace::Rgb,
+                true,
+                8,
+                icon.width as i32,
+                icon.height as i32,
+                icon.width as i32 * 4,
+            );
+            this.window.set_icon(Some(&pix));
+        }
+        let id = this.id;
+        let q = events.clone();
+        this.window.connect_delete_event(move |_, _| {
+            q.borrow_mut().push_back((id, WindowEvent::CloseRequested));
+            glib::Propagation::Stop
+        });
+        let q = events.clone();
+        this.window
+            .connect_destroy(move |_| q.borrow_mut().push_back((id, WindowEvent::Destroyed)));
+        let q = events.clone();
+        this.window.connect_size_allocate(move |_, r| {
+            q.borrow_mut().push_back((
+                id,
+                WindowEvent::Resized(PhysicalSize::new(
+                    r.width().max(1) as u32,
+                    r.height().max(1) as u32,
+                )),
+            ))
+        });
+        let q = events.clone();
+        this.window.connect_focus_in_event(move |_, _| {
+            q.borrow_mut().push_back((id, WindowEvent::Focused(true)));
+            glib::Propagation::Proceed
+        });
+        let q = events.clone();
+        this.window.connect_focus_out_event(move |_, _| {
+            q.borrow_mut().push_back((id, WindowEvent::Focused(false)));
+            glib::Propagation::Proceed
+        });
+        this.window.connect_key_press_event(move |_, e| {
+            let key = match e.keyval() {
+                gtk::gdk::keys::constants::F5 => KeyCode::F5,
+                gtk::gdk::keys::constants::F12 => KeyCode::F12,
+                _ => return glib::Propagation::Proceed,
+            };
+            events.borrow_mut().push_back((
+                id,
+                WindowEvent::KeyboardInput {
+                    event: KeyEvent {
+                        state: ElementState::Pressed,
+                        repeat: false,
+                        physical_key: PhysicalKey::Code(key),
+                    },
+                },
+            ));
+            glib::Propagation::Proceed
+        });
+        this.set_visible(attrs.visible);
+        Ok(this)
+    }
+    pub fn id(&self) -> WindowId {
+        self.id
+    }
+    pub fn inner_size(&self) -> PhysicalSize<u32> {
+        let (w, h) = self.window.size();
+        PhysicalSize::new(w.max(1) as u32, h.max(1) as u32)
+    }
+    pub fn set_visible(&self, value: bool) {
+        self.window.set_visible(value)
+    }
+    pub fn set_minimized(&self, value: bool) {
+        if value {
+            self.window.iconify()
+        } else {
+            self.window.deiconify()
+        }
+    }
+    pub fn focus_window(&self) {
+        self.window.present()
     }
     pub fn content(&self) -> &gtk::Box {
         &self.content
@@ -49,10 +168,21 @@ impl DesktopWindow {
         self.window.close();
     }
 }
+#[allow(unsafe_code)]
+impl Drop for DesktopWindow {
+    fn drop(&mut self) {
+        // GTK owns the native surface until destroy, independently of the
+        // GObject reference count. Close it explicitly on the owning thread.
+        // SAFETY: this window is owned by this handle and all calls are on GTK's UI thread.
+        unsafe {
+            self.window.destroy();
+        }
+    }
+}
 pub struct WebView {
     view: webkit2gtk::WebView,
     manager: webkit2gtk::UserContentManager,
-    ipc: Option<glib::SignalHandlerId>,
+    ipc: std::cell::RefCell<Option<glib::SignalHandlerId>>,
     _context: webkit2gtk::WebContext,
 }
 impl WebView {
@@ -79,6 +209,7 @@ impl WebView {
         let manager = webkit2gtk::UserContentManager::new();
         let settings = webkit2gtk::Settings::new();
         settings.set_enable_developer_extras(config.devtools);
+        settings.set_javascript_can_access_clipboard(true);
         settings.set_media_playback_requires_user_gesture(!config.autoplay);
         // Register app schemes in a fresh context; untrusted routes remain
         // the caller's responsibility. Preserve response headers/status.
@@ -194,7 +325,43 @@ impl WebView {
             request.deny();
             true
         });
-        context.connect_download_started(|_, download| download.cancel());
+        let download_handler = config.download.clone();
+        context.connect_download_started(move |_, download| {
+            let Some(handler) = download_handler.clone() else {
+                download.cancel();
+                return;
+            };
+            download.connect_decide_destination(move |download, suggested| {
+                let url = download
+                    .request()
+                    .and_then(|r| r.uri())
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                let base = glib::user_special_dir(glib::UserDirectory::Downloads)
+                    .unwrap_or_else(glib::home_dir);
+                let filename = std::path::Path::new(suggested)
+                    .file_name()
+                    .unwrap_or_else(|| std::ffi::OsStr::new("download"));
+                let mut destination = base.join(filename);
+                if !handler(url, &mut destination) {
+                    download.cancel();
+                    return true;
+                }
+                if let Some(parent) = destination.parent() {
+                    if std::fs::create_dir_all(parent).is_err() {
+                        download.cancel();
+                        return true;
+                    }
+                }
+                // Let WebKit reject existing files rather than overwriting them.
+                download.set_allow_overwrite(false);
+                match glib::filename_to_uri(&destination, None) {
+                    Ok(uri) => download.set_destination(&uri),
+                    Err(_) => download.cancel(),
+                }
+                true
+            });
+        });
         let callbacks = config.clone();
         view.connect_load_changed(move |view, event| {
             if let Some(load) = &callbacks.page_load {
@@ -209,6 +376,7 @@ impl WebView {
                 }
             }
         });
+        let focused = config.focused;
         let ipc = if config.message.is_some() {
             let weak = view.downgrade();
             let id =
@@ -236,13 +404,26 @@ impl WebView {
         view.set_hexpand(true);
         view.set_vexpand(true);
         view.show();
+        if focused {
+            view.grab_focus();
+        }
         view.load_uri(&url);
         Ok(Self {
             view,
             manager,
-            ipc,
+            ipc: std::cell::RefCell::new(ipc),
             _context: context,
         })
+    }
+    /// Idempotent bridge retirement before native window destruction.
+    pub fn disconnect_ipc(&self) -> u64 {
+        if let Some(id) = self.ipc.borrow_mut().take() {
+            self.manager.unregister_script_message_handler("remakeHost");
+            self.manager.disconnect(id);
+            1
+        } else {
+            0
+        }
     }
     pub fn evaluate_script(&self, script: &str) -> Result<()> {
         if script.as_bytes().contains(&0) {
@@ -252,11 +433,29 @@ impl WebView {
             .evaluate_javascript(script, None, None, gio::Cancellable::NONE, |_| {});
         Ok(())
     }
-    pub fn reload(&self) {
+    pub fn reload(&self) -> Result<()> {
         self.view.reload();
+        Ok(())
     }
-    pub fn focus(&self) {
+    pub fn focus(&self) -> Result<()> {
         self.view.grab_focus();
+        Ok(())
+    }
+    pub fn url(&self) -> Result<String> {
+        self.view
+            .uri()
+            .map(|x| x.to_string())
+            .ok_or_else(|| "no current URI".into())
+    }
+    pub fn set_visible(&self, value: bool) -> Result<()> {
+        self.view.set_visible(value);
+        Ok(())
+    }
+    pub fn set_bounds(&self, _: crate::Rect) -> Result<()> {
+        Ok(())
+    }
+    pub fn webview(&self) -> webkit2gtk::WebView {
+        self.view.clone()
     }
     pub fn open_devtools(&self) {
         if let Some(inspector) = self.view.inspector() {
@@ -266,10 +465,7 @@ impl WebView {
 }
 impl Drop for WebView {
     fn drop(&mut self) {
-        if let Some(id) = self.ipc.take() {
-            self.manager.unregister_script_message_handler("remakeHost");
-            self.manager.disconnect(id);
-        }
+        self.disconnect_ipc();
         self.view.stop_loading();
         // Native GTK widgets are owned by their container. Unparent before
         // releasing the Rust handle; no self-referential signal remains.

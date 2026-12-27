@@ -1,6 +1,13 @@
 //! Direct Win32 and WebView2 host, all COM and HWND operations on the UI STA.
 #![allow(unsafe_code)]
 use super::*;
+use crate::windowing::{
+    dpi::PhysicalSize,
+    event::{ElementState, KeyEvent, WindowEvent},
+    keyboard::{KeyCode, PhysicalKey},
+    window::{WindowAttributes, WindowId},
+    NativeEvents,
+};
 use ::windows::{
     core::{Interface, BOOL, HSTRING, PCWSTR, PWSTR},
     Win32::{
@@ -42,6 +49,10 @@ impl Drop for Apartment {
     }
 }
 struct WindowState {
+    id: WindowId,
+    events: Option<NativeEvents>,
+    minimum: Option<PhysicalSize<u32>>,
+    destroyed: std::cell::Cell<bool>,
     controller: RefCell<Option<ICoreWebView2Controller>>,
 }
 pub struct DesktopWindow {
@@ -51,18 +62,35 @@ pub struct DesktopWindow {
     state: Rc<WindowState>,
     apartment: Rc<Apartment>,
     _thread: PhantomData<Rc<()>>,
+    icon: Option<HICON>,
 }
 static NEXT_WINDOW: AtomicU64 = AtomicU64::new(1);
 impl DesktopWindow {
     pub fn new(title: &str, width: i32, height: i32) -> Result<Self> {
+        Self::create(
+            WindowAttributes::default()
+                .with_title(title)
+                .with_inner_size(PhysicalSize::new(width.max(1) as u32, height.max(1) as u32))
+                .with_visible(false),
+            None,
+        )
+    }
+    pub fn default_attributes() -> WindowAttributes {
+        WindowAttributes::default()
+    }
+    pub(crate) fn from_attributes(attrs: WindowAttributes, events: NativeEvents) -> Result<Self> {
+        Self::create(attrs, Some(events))
+    }
+    fn create(attrs: WindowAttributes, events: Option<NativeEvents>) -> Result<Self> {
         let apartment = Rc::new(Apartment::new()?);
-        let class = HSTRING::from(format!(
-            "RemakeNativeWindow-{}-{}",
-            std::process::id(),
-            NEXT_WINDOW.fetch_add(1, Ordering::Relaxed)
-        ));
-        let title = HSTRING::from(title);
+        let id = NEXT_WINDOW.fetch_add(1, Ordering::Relaxed);
+        let class = HSTRING::from(format!("RemakeNativeWindow-{}-{}", std::process::id(), id));
+        let title = HSTRING::from(attrs.title);
         let state = Rc::new(WindowState {
+            id: WindowId::from(id),
+            events,
+            minimum: attrs.min,
+            destroyed: std::cell::Cell::new(false),
             controller: RefCell::new(None),
         });
         // SAFETY: class and title are owned NUL-terminated UTF16; state is
@@ -82,11 +110,15 @@ impl DesktopWindow {
                 WINDOW_EX_STYLE::default(),
                 &class,
                 &title,
-                WS_OVERLAPPEDWINDOW,
+                if attrs.resizable {
+                    WS_OVERLAPPEDWINDOW
+                } else {
+                    WS_OVERLAPPEDWINDOW & !WS_THICKFRAME & !WS_MAXIMIZEBOX
+                },
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
-                width.max(1),
-                height.max(1),
+                attrs.size.width.min(i32::MAX as u32) as i32,
+                attrs.size.height.min(i32::MAX as u32) as i32,
                 None,
                 None,
                 Some(instance),
@@ -99,14 +131,76 @@ impl DesktopWindow {
                 }
             };
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&state) as isize);
-            Ok(Self {
+            let icon = attrs.icon.and_then(|icon| {
+                let mut bgra = icon.rgba;
+                for pixel in bgra.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2)
+                }
+                let mask = vec![0u8; (icon.width as usize).div_ceil(16) * 2 * icon.height as usize];
+                CreateIcon(
+                    Some(instance),
+                    icon.width as i32,
+                    icon.height as i32,
+                    1,
+                    32,
+                    mask.as_ptr(),
+                    bgra.as_ptr(),
+                )
+                .ok()
+            });
+            if let Some(icon) = icon {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_BIG as usize)),
+                    Some(LPARAM(icon.0 as isize)),
+                );
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_SMALL as usize)),
+                    Some(LPARAM(icon.0 as isize)),
+                );
+            }
+            let result = Self {
                 hwnd,
                 class,
                 instance,
                 state,
                 apartment,
                 _thread: PhantomData,
-            })
+                icon,
+            };
+            result.set_visible(attrs.visible);
+            Ok(result)
+        }
+    }
+    pub fn id(&self) -> WindowId {
+        self.state.id
+    }
+    pub fn hwnd(&self) -> isize {
+        self.hwnd.0 as isize
+    }
+    pub fn inner_size(&self) -> PhysicalSize<u32> {
+        unsafe {
+            let mut r = RECT::default();
+            let _ = GetClientRect(self.hwnd, &mut r);
+            PhysicalSize::new(r.right.max(1) as u32, r.bottom.max(1) as u32)
+        }
+    }
+    pub fn set_visible(&self, value: bool) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, if value { SW_SHOW } else { SW_HIDE });
+        }
+    }
+    pub fn set_minimized(&self, value: bool) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, if value { SW_MINIMIZE } else { SW_RESTORE });
+        }
+    }
+    pub fn focus_window(&self) {
+        unsafe {
+            let _ = SetForegroundWindow(self.hwnd);
         }
     }
     pub fn show(&self) {
@@ -136,8 +230,13 @@ impl Drop for DesktopWindow {
             if let Some(c) = self.state.controller.borrow_mut().take() {
                 let _ = c.Close();
             }
-            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
-            let _ = DestroyWindow(self.hwnd);
+            if !self.state.destroyed.get() {
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                let _ = DestroyWindow(self.hwnd);
+            }
+            if let Some(icon) = self.icon.take() {
+                let _ = DestroyIcon(icon);
+            }
             let _ = UnregisterClassW(&self.class, Some(self.instance));
         }
     }
@@ -150,11 +249,78 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             let state = Rc::from_raw(p);
             match msg {
                 WM_CLOSE => {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
-                    PostQuitMessage(0);
+                    if let Some(events) = &state.events {
+                        events
+                            .borrow_mut()
+                            .push_back((state.id, WindowEvent::CloseRequested));
+                    } else {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                        PostQuitMessage(0);
+                    }
                     return LRESULT(0);
                 }
+                WM_NCDESTROY => {
+                    state.destroyed.set(true);
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    if let Some(events) = &state.events {
+                        events
+                            .borrow_mut()
+                            .push_back((state.id, WindowEvent::Destroyed));
+                    }
+                }
+                WM_SETFOCUS | WM_KILLFOCUS => {
+                    if let Some(events) = &state.events {
+                        events
+                            .borrow_mut()
+                            .push_back((state.id, WindowEvent::Focused(msg == WM_SETFOCUS)));
+                    }
+                }
+                WM_GETMINMAXINFO => {
+                    if let Some(min) = state.minimum {
+                        let p = lp.0 as *mut MINMAXINFO;
+                        if !p.is_null() {
+                            (*p).ptMinTrackSize.x = min.width as i32;
+                            (*p).ptMinTrackSize.y = min.height as i32;
+                        }
+                    }
+                }
+                WM_KEYDOWN | WM_KEYUP => {
+                    let key = match wp.0 {
+                        0x74 => KeyCode::F5,
+                        0x7b => KeyCode::F12,
+                        _ => KeyCode::Other,
+                    };
+                    if let Some(events) = &state.events {
+                        events.borrow_mut().push_back((
+                            state.id,
+                            WindowEvent::KeyboardInput {
+                                event: KeyEvent {
+                                    state: if msg == WM_KEYDOWN {
+                                        ElementState::Pressed
+                                    } else {
+                                        ElementState::Released
+                                    },
+                                    repeat: lp.0 & (1 << 30) != 0,
+                                    physical_key: PhysicalKey::Code(key),
+                                },
+                            },
+                        ));
+                    }
+                }
                 WM_SIZE => {
+                    if let Some(events) = &state.events {
+                        let mut r = RECT::default();
+                        if GetClientRect(hwnd, &mut r).is_ok() {
+                            events.borrow_mut().push_back((
+                                state.id,
+                                WindowEvent::Resized(PhysicalSize::new(
+                                    r.right.max(1) as u32,
+                                    r.bottom.max(1) as u32,
+                                )),
+                            ))
+                        }
+                    }
+
                     if let Ok(c) = state.controller.try_borrow() {
                         if let Some(c) = c.as_ref() {
                             let mut rect = RECT::default();
@@ -284,6 +450,21 @@ impl WebView {
             this.tokens.push((0, token));
             let c = config.clone();
             let mut token = 0;
+            this.view.add_FrameNavigationStarting(
+                &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = args {
+                        let url = read_string(|p| args.Uri(p))?;
+                        if url != "about:blank" && !(c.navigation)(&url) {
+                            args.SetCancel(true)?;
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            this.tokens.push((7, token));
+            let c = config.clone();
+            let mut token = 0;
             this.view.add_NavigationCompleted(
                 &NavigationCompletedEventHandler::create(Box::new(move |view, _| {
                     if let (Some(view), Some(load)) = (view, &c.page_load) {
@@ -319,10 +500,22 @@ impl WebView {
             this.tokens.push((3, token));
             let v4 = this.view.cast::<ICoreWebView2_4>()?;
             let mut token = 0;
+            let download_handler = config.download.clone();
             v4.add_DownloadStarting(
-                &DownloadStartingEventHandler::create(Box::new(|_, args| {
+                &DownloadStartingEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
-                        args.SetCancel(true)?;
+                        if let Some(handler) = &download_handler {
+                            let operation = args.DownloadOperation()?;
+                            let url = read_string(|p| operation.Uri(p))?;
+                            let mut path = PathBuf::from(read_string(|p| args.ResultFilePath(p))?);
+                            if handler(url, &mut path) {
+                                args.SetResultFilePath(&HSTRING::from(path.as_os_str()))?;
+                            } else {
+                                args.SetCancel(true)?;
+                            }
+                        } else {
+                            args.SetCancel(true)?;
+                        }
                     }
                     Ok(())
                 })),
@@ -351,10 +544,13 @@ impl WebView {
             }
             if !config.protocols.is_empty() {
                 for scheme in config.protocols.keys() {
-                    this.view.AddWebResourceRequestedFilter(
-                        &HSTRING::from(format!("http://{scheme}.app/*")),
-                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                    )?;
+                    this.view
+                        .cast::<ICoreWebView2_22>()?
+                        .AddWebResourceRequestedFilterWithRequestSourceKinds(
+                            &HSTRING::from(format!("http://{scheme}.app/*")),
+                            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                            COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                        )?;
                 }
                 let c = config.clone();
                 let env = env.clone();
@@ -453,6 +649,9 @@ impl WebView {
             let mut rect = RECT::default();
             GetClientRect(hwnd, &mut rect)?;
             this.controller.SetBounds(rect)?;
+            if let Some(bounds) = config.bounds {
+                this.set_bounds(bounds)?;
+            }
             this.controller.SetIsVisible(true)?;
             this.view.Navigate(&HSTRING::from(config.url.as_str()))?;
         }
@@ -483,14 +682,36 @@ impl WebView {
         }
         Ok(())
     }
-    pub fn reload(&self) {
-        let _ = unsafe { self.view.Reload() };
+    pub fn reload(&self) -> Result<()> {
+        unsafe { self.view.Reload()? }
+        Ok(())
     }
-    pub fn focus(&self) {
-        let _ = unsafe {
+    pub fn focus(&self) -> Result<()> {
+        unsafe {
             self.controller
-                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
-        };
+                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?
+        }
+        Ok(())
+    }
+    pub fn url(&self) -> Result<String> {
+        Ok(read_string(|p| unsafe { self.view.Source(p) })?)
+    }
+    pub fn set_visible(&self, value: bool) -> Result<()> {
+        unsafe { self.controller.SetIsVisible(value)? }
+        Ok(())
+    }
+    pub fn set_bounds(&self, bounds: crate::Rect) -> Result<()> {
+        let x = bounds.position.x;
+        let y = bounds.position.y;
+        unsafe {
+            self.controller.SetBounds(RECT {
+                left: x,
+                top: y,
+                right: x.saturating_add(bounds.size.width.min(i32::MAX as u32) as i32),
+                bottom: y.saturating_add(bounds.size.height.min(i32::MAX as u32) as i32),
+            })?
+        }
+        Ok(())
     }
     pub fn open_devtools(&self) {
         let _ = unsafe { self.view.OpenDevToolsWindow() };
@@ -511,6 +732,7 @@ impl Drop for WebView {
                         .and_then(|v| v.remove_DownloadStarting(token)),
                     5 => self.view.remove_WebMessageReceived(token),
                     6 => self.view.remove_WebResourceRequested(token),
+                    7 => self.view.remove_FrameNavigationStarting(token),
                     _ => Ok(()),
                 };
             }
@@ -519,5 +741,32 @@ impl Drop for WebView {
                 window.controller.borrow_mut().take();
             }
         }
+    }
+}
+
+impl raw_window_handle::HasWindowHandle for DesktopWindow {
+    fn window_handle(
+        &self,
+    ) -> std::result::Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError>
+    {
+        let hwnd = std::num::NonZeroIsize::new(self.hwnd())
+            .ok_or(raw_window_handle::HandleError::Unavailable)?;
+        if self.state.destroyed.get() {
+            return Err(raw_window_handle::HandleError::Unavailable);
+        }
+        let handle = raw_window_handle::Win32WindowHandle::new(hwnd);
+        Ok(unsafe {
+            raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Win32(
+                handle,
+            ))
+        })
+    }
+}
+impl raw_window_handle::HasDisplayHandle for DesktopWindow {
+    fn display_handle(
+        &self,
+    ) -> std::result::Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError>
+    {
+        Ok(raw_window_handle::DisplayHandle::windows())
     }
 }

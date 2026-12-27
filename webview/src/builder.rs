@@ -1,0 +1,146 @@
+use crate::{
+    http,
+    native::{DesktopWindow, ViewConfig, WebView},
+    PageLoad, Rect, Result,
+};
+use std::{borrow::Cow, path::PathBuf, rc::Rc};
+pub type PageLoadEvent = PageLoad;
+pub enum NewWindowResponse {
+    Deny,
+}
+pub struct WebContext {
+    data: Option<PathBuf>,
+}
+impl WebContext {
+    pub fn new(data: Option<PathBuf>) -> Self {
+        Self { data }
+    }
+}
+/// Application-facing builder for the native platform engines. Any unsupported
+/// capability fails closed rather than falling back to another implementation.
+pub struct WebViewBuilder<'a> {
+    config: ViewConfig,
+    _context: std::marker::PhantomData<&'a mut WebContext>,
+}
+impl Default for WebViewBuilder<'_> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<'a> WebViewBuilder<'a> {
+    pub fn new() -> Self {
+        Self {
+            config: ViewConfig::new(""),
+            _context: std::marker::PhantomData,
+        }
+    }
+    pub fn new_with_web_context(context: &'a mut WebContext) -> Self {
+        let mut builder = Self::new();
+        builder.config.data_dir = context.data.clone();
+        builder
+    }
+    pub fn with_url(mut self, url: &str) -> Self {
+        self.config.url = url.to_owned();
+        self
+    }
+    pub fn with_devtools(mut self, value: bool) -> Self {
+        self.config.devtools = value;
+        self
+    }
+    pub fn with_focused(mut self, value: bool) -> Self {
+        self.config.focused = value;
+        self
+    }
+    pub fn with_autoplay(mut self, value: bool) -> Self {
+        self.config.autoplay = value;
+        self
+    }
+    pub fn with_initialization_script(mut self, script: impl Into<String>) -> Self {
+        self.config.scripts.push(script.into());
+        self
+    }
+    pub fn with_navigation_handler(mut self, handler: impl Fn(String) -> bool + 'static) -> Self {
+        self.config = self
+            .config
+            .allow_navigation(move |url| handler(url.to_owned()));
+        self
+    }
+    pub fn with_on_page_load_handler(
+        mut self,
+        handler: impl Fn(PageLoadEvent, String) + 'static,
+    ) -> Self {
+        self.config = self
+            .config
+            .on_page_load(move |event, url| handler(event, url.to_owned()));
+        self
+    }
+    pub fn with_new_window_req_handler(
+        self,
+        _: impl Fn(String, ()) -> NewWindowResponse + 'static,
+    ) -> Self {
+        self
+    }
+    pub fn with_download_started_handler(
+        mut self,
+        handler: impl Fn(String, &mut PathBuf) -> bool + 'static,
+    ) -> Self {
+        self.config.download = Some(Rc::new(handler));
+        self
+    }
+    pub fn with_ipc_handler(mut self, handler: impl Fn(http::Request<String>) + 'static) -> Self {
+        self.config.message_admission = self.config.navigation.clone();
+        self.config.message = Some(Rc::new(handler));
+        self
+    }
+    pub fn with_custom_protocol(
+        mut self,
+        scheme: String,
+        handler: impl Fn(&str, http::Request<Vec<u8>>) -> http::Response<Cow<'static, [u8]>> + 'static,
+    ) -> Self {
+        if !crate::native::valid_scheme(&scheme) || self.config.protocols.contains_key(&scheme) {
+            self.config.invalid = true
+        } else {
+            self.config
+                .protocols
+                .insert(scheme, Rc::new(move |request| handler("", request)));
+        }
+        self
+    }
+    pub fn with_bounds(mut self, bounds: Rect) -> Self {
+        self.config.bounds = Some(bounds);
+        self
+    }
+    pub fn with_data_directory(mut self, dir: PathBuf) -> Self {
+        self.config.data_dir = Some(dir);
+        self
+    }
+    pub fn build_as_child(self, window: &DesktopWindow) -> Result<WebView> {
+        WebView::new(window, self.config)
+    }
+    #[cfg(target_os = "linux")]
+    pub fn build_gtk(self, container: &impl gtk::prelude::IsA<gtk::Container>) -> Result<WebView> {
+        WebView::in_container(container, self.config)
+    }
+}
+pub fn child(builder: WebViewBuilder<'_>, window: &DesktopWindow) -> Result<WebView> {
+    builder.build_as_child(window)
+}
+#[cfg(target_os = "linux")]
+pub fn gtk(
+    builder: WebViewBuilder<'_>,
+    container: &impl gtk::prelude::IsA<gtk::Container>,
+) -> Result<WebView> {
+    builder.build_gtk(container)
+}
+pub fn bridge<'a>(
+    builder: WebViewBuilder<'a>,
+    receive: impl Fn(&str) + 'static,
+) -> WebViewBuilder<'a> {
+    request_bridge(builder, move |request| receive(request.body()))
+}
+pub fn request_bridge<'a>(
+    builder: WebViewBuilder<'a>,
+    receive: impl Fn(http::Request<String>) + 'static,
+) -> WebViewBuilder<'a> {
+    builder.with_ipc_handler(receive)
+}

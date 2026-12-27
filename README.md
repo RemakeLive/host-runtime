@@ -32,7 +32,7 @@ console.log(await client.invoke('echo', 'hello'))
 client.close()
 ```
 
-For a WebView use `createWebViewTransport(window)` with Wry IPC and deliver replies as JSON strings to `window.__webview_on_message__`. Vue 3 users can use `useHost` and `useHostEvent` from `@remakelive/host/vue` within an active effect scope. Each client owns its transport. Disconnect rejects pending calls without replay.
+For a WebView use `createWebViewTransport(window)` with native WebView IPC and deliver replies as JSON strings to `window.__webview_on_message__`. Vue 3 users can use `useHost` and `useHostEvent` from `@remakelive/host/vue` within an active effect scope. Each client owns its transport. Disconnect rejects pending calls without replay.
 
 ## Verify and package
 
@@ -40,7 +40,7 @@ Run `cargo test --locked --features ipc,stdio,http,websocket,testkit` and `cargo
 
 ## Mixed workspaces
 
-When one workspace builds both graphical and headless binaries, depend on `remakelive-webview` directly in the desktop package. Enabling the convenience `webview` feature on the shared host unifies that feature across Cargo workspace members. The separate package keeps headless library tests independent of GTK and Wry.
+When one workspace builds both graphical and headless binaries, depend on `remakelive-webview` directly in the desktop package. Enabling the convenience `webview` feature on the shared host unifies that feature across Cargo workspace members. The separate package keeps headless library tests independent of GTK and WebView engines.
 
 ## Native system tray (experimental)
 
