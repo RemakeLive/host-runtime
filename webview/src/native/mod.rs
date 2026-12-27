@@ -33,7 +33,7 @@ pub struct ViewConfig {
     pub(crate) scripts: Vec<String>,
     pub(crate) navigation: Navigation,
     pub(crate) message: Option<Message>,
-    bridge_token: String,
+    pub(crate) bridge_token: String,
     pub(crate) message_admission: Navigation,
     pub(crate) page_load: Option<Load>,
     pub(crate) protocols: BTreeMap<String, Protocol>,
@@ -114,7 +114,7 @@ impl ViewConfig {
     // frame. A random capability is captured only by the document-start top
     // frame bridge, not exposed as a property, and required at ingress.
     // Same-origin frames retain normal browser access to their parent.
-    fn prepare(&mut self) -> Result<()> {
+    pub(crate) fn prepare(&mut self) -> Result<()> {
         self.check()?;
         if self.message.is_some() {
             let mut bytes = [0u8; 32];

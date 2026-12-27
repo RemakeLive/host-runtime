@@ -301,9 +301,13 @@ pub mod event_loop {
                 // before sleeping; a concurrently posted native wake remains set.
                 if let Ok(event) = self.rx.try_recv() {
                     app.user_event(a, event);
+                    if !a.exit.get() {
+                        self.proxy.wake.wait(ControlFlow::Poll);
+                    }
                     continue;
                 }
                 if !a.events.borrow().is_empty() {
+                    self.proxy.wake.wait(ControlFlow::Poll);
                     continue;
                 }
                 self.proxy.wake.wait(a.flow.get());

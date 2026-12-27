@@ -63,6 +63,9 @@ impl<'a> WebViewBuilder<'a> {
         self.config = self
             .config
             .allow_navigation(move |url| handler(url.to_owned()));
+        if self.config.message.is_some() {
+            self.config.message_admission = self.config.navigation.clone();
+        }
         self
     }
     pub fn with_on_page_load_handler(
@@ -143,4 +146,27 @@ pub fn request_bridge<'a>(
     receive: impl Fn(http::Request<String>) + 'static,
 ) -> WebViewBuilder<'a> {
     builder.with_ipc_handler(receive)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ipc_admission_follows_last_navigation_policy() {
+        use std::cell::Cell;
+        let count = Rc::new(Cell::new(0));
+        let seen = count.clone();
+        let mut builder = WebViewBuilder::new()
+            .with_url("https://allowed.test/")
+            .with_ipc_handler(move |_| seen.set(seen.get() + 1))
+            .with_navigation_handler(|url| url == "https://allowed.test/")
+            .with_navigation_handler(|url| {
+                url == "https://allowed.test/" || url == "https://new.test/"
+            });
+        builder.config.prepare().unwrap();
+        let msg = format!("{}test", builder.config.bridge_token);
+        crate::native::deliver_message(&builder.config, "https://new.test/", msg.clone());
+        crate::native::deliver_message(&builder.config, "https://other.test/", msg);
+        assert_eq!(count.get(), 1);
+    }
 }

@@ -187,6 +187,9 @@ pub struct WebView {
 }
 impl WebView {
     pub fn new(window: &DesktopWindow, config: ViewConfig) -> Result<Self> {
+        // Native child windows track the parent content allocation automatically.
+        let mut config = config;
+        config.bounds = None;
         Self::in_container(window.content(), config)
     }
     pub fn in_container(
@@ -376,6 +379,7 @@ impl WebView {
                 }
             }
         });
+        let config_bounds = config.bounds;
         let focused = config.focused;
         let ipc = if config.message.is_some() {
             let weak = view.downgrade();
@@ -400,9 +404,22 @@ impl WebView {
         } else {
             None
         };
-        container.add(&view);
-        view.set_hexpand(true);
-        view.set_vexpand(true);
+        if let Some(bounds) = config_bounds {
+            let fixed = container
+                .clone()
+                .upcast::<gtk::Container>()
+                .downcast::<gtk::Fixed>()
+                .map_err(|_| "explicit bounds require a GtkFixed container")?;
+            fixed.put(&view, bounds.position.x, bounds.position.y);
+            view.set_size_request(
+                bounds.size.width.min(i32::MAX as u32) as i32,
+                bounds.size.height.min(i32::MAX as u32) as i32,
+            );
+        } else {
+            container.add(&view);
+            view.set_hexpand(true);
+            view.set_vexpand(true);
+        }
         view.show();
         if focused {
             view.grab_focus();
@@ -451,8 +468,21 @@ impl WebView {
         self.view.set_visible(value);
         Ok(())
     }
-    pub fn set_bounds(&self, _: crate::Rect) -> Result<()> {
-        Ok(())
+    pub fn set_bounds(&self, bounds: crate::Rect) -> Result<()> {
+        if let Some(fixed) = self
+            .view
+            .parent()
+            .and_then(|p| p.downcast::<gtk::Fixed>().ok())
+        {
+            fixed.move_(&self.view, bounds.position.x, bounds.position.y);
+            self.view.set_size_request(
+                bounds.size.width.min(i32::MAX as u32) as i32,
+                bounds.size.height.min(i32::MAX as u32) as i32,
+            );
+            Ok(())
+        } else {
+            Err("explicit bounds require a GtkFixed container; GtkBox uses layout".into())
+        }
     }
     pub fn webview(&self) -> webkit2gtk::WebView {
         self.view.clone()

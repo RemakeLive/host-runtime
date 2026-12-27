@@ -22,8 +22,8 @@ use ::windows::{
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{cell::RefCell, marker::PhantomData, sync::mpsc};
 use webview2_com::{
-    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoTaskMemPWSTR,
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    CoTaskMemPWSTR, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
     ExecuteScriptCompletedHandler, Microsoft::Web::WebView2::Win32::*,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
@@ -462,6 +462,50 @@ impl WebView {
                 &mut token,
             )?;
             this.tokens.push((0, token));
+            if let Some(events) = window.state.events.clone() {
+                let id = window.id();
+                let mut token = 0;
+                this.controller.add_AcceleratorKeyPressed(
+                    &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                        if let Some(args) = args {
+                            let mut key = 0;
+                            args.VirtualKey(&mut key)?;
+                            let key = match key {
+                                0x74 => KeyCode::F5,
+                                0x7b => KeyCode::F12,
+                                _ => return Ok(()),
+                            };
+                            let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                            args.KeyEventKind(&mut kind)?;
+                            let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                            args.PhysicalKeyStatus(&mut status)?;
+                            let down = matches!(
+                                kind,
+                                COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                                    | COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                            );
+                            // Take ownership of the accelerator so the page/browser doesn't also reload.
+                            args.SetHandled(true)?;
+                            if down && !status.WasKeyDown.as_bool() {
+                                events.borrow_mut().push_back((
+                                    id,
+                                    WindowEvent::KeyboardInput {
+                                        event: KeyEvent {
+                                            state: ElementState::Pressed,
+                                            repeat: false,
+                                            physical_key: PhysicalKey::Code(key),
+                                        },
+                                    },
+                                ));
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
+                this.tokens.push((8, token));
+            }
+
             let c = config.clone();
             let mut token = 0;
             this.view.add_FrameNavigationStarting(
@@ -747,6 +791,7 @@ impl Drop for WebView {
                     5 => self.view.remove_WebMessageReceived(token),
                     6 => self.view.remove_WebResourceRequested(token),
                     7 => self.view.remove_FrameNavigationStarting(token),
+                    8 => self.controller.remove_AcceleratorKeyPressed(token),
                     _ => Ok(()),
                 };
             }
