@@ -1647,6 +1647,10 @@ version = "0.1.0"
 dependencies = [
  "gio",
  "glib",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
