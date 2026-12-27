@@ -10,7 +10,6 @@ use gtk::{gio, glib, prelude::*};
 use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 use javascriptcore::ValueExt;
-use webkit2gtk::PermissionRequestExt;
 use webkit2gtk::{
     DownloadExt, NavigationPolicyDecisionExt, PolicyDecisionExt, SecurityManagerExt, SettingsExt,
     URIRequestExt, URISchemeRequestExt, URISchemeResponseExt, UserContentManagerExt, WebContextExt,
@@ -20,6 +19,7 @@ use webkit2gtk::{
     LoadEvent, NavigationPolicyDecision, PolicyDecisionType, UserContentInjectedFrames,
     UserScriptInjectionTime,
 };
+use webkit2gtk::{PermissionRequestExt, WebsiteDataManagerExt};
 
 pub struct DesktopWindow {
     id: WindowId,
@@ -205,9 +205,18 @@ impl WebView {
                 .base_data_directory(dir)
                 .base_cache_directory(dir)
                 .build();
+            if let Some(cookies) = manager.cookie_manager() {
+                use webkit2gtk::CookieManagerExt;
+                cookies.set_persistent_storage(
+                    &std::path::Path::new(dir).join("cookies").to_string_lossy(),
+                    webkit2gtk::CookiePersistentStorage::Text,
+                );
+            }
             webkit2gtk::WebContext::with_website_data_manager(&manager)
         } else {
-            webkit2gtk::WebContext::new_ephemeral()
+            // Match the prior non-incognito WebKit default and preserve its
+            // existing cookies, localStorage and IndexedDB directories.
+            webkit2gtk::WebContext::builder().build()
         };
         let manager = webkit2gtk::UserContentManager::new();
         let settings = webkit2gtk::Settings::new();

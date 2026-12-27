@@ -425,7 +425,7 @@ impl Wake {
                 if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     break;
                 }
-                if msg.message != WM_APP + 17 {
+                if msg.message != WM_APP + 17 || !msg.hwnd.0.is_null() {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }

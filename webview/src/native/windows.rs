@@ -53,6 +53,7 @@ struct WindowState {
     events: Option<NativeEvents>,
     minimum: Option<PhysicalSize<u32>>,
     destroyed: std::cell::Cell<bool>,
+    explicit_bounds: std::cell::Cell<bool>,
     controller: RefCell<Option<ICoreWebView2Controller>>,
 }
 pub struct DesktopWindow {
@@ -91,6 +92,7 @@ impl DesktopWindow {
             events,
             minimum: attrs.min,
             destroyed: std::cell::Cell::new(false),
+            explicit_bounds: std::cell::Cell::new(false),
             controller: RefCell::new(None),
         });
         // SAFETY: class and title are owned NUL-terminated UTF16; state is
@@ -231,7 +233,8 @@ impl Drop for DesktopWindow {
                 let _ = c.Close();
             }
             if !self.state.destroyed.get() {
-                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                // Keep the state installed through WM_NCDESTROY. It clears
+                // userdata and emits Destroyed before this owner releases it.
                 let _ = DestroyWindow(self.hwnd);
             }
             if let Some(icon) = self.icon.take() {
@@ -321,11 +324,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         }
                     }
 
-                    if let Ok(c) = state.controller.try_borrow() {
-                        if let Some(c) = c.as_ref() {
-                            let mut rect = RECT::default();
-                            if GetClientRect(hwnd, &mut rect).is_ok() {
-                                let _ = c.SetBounds(rect);
+                    if !state.explicit_bounds.get() {
+                        if let Ok(c) = state.controller.try_borrow() {
+                            if let Some(c) = c.as_ref() {
+                                let mut rect = RECT::default();
+                                if GetClientRect(hwnd, &mut rect).is_ok() {
+                                    let _ = c.SetBounds(rect);
+                                }
                             }
                         }
                     }
@@ -759,6 +764,9 @@ impl WebView {
         Ok(())
     }
     pub fn set_bounds(&self, bounds: crate::Rect) -> Result<()> {
+        if let Some(window) = self.window.upgrade() {
+            window.explicit_bounds.set(true);
+        }
         let x = bounds.position.x;
         let y = bounds.position.y;
         unsafe {
@@ -797,6 +805,7 @@ impl Drop for WebView {
             }
             let _ = self.controller.Close();
             if let Some(window) = self.window.upgrade() {
+                window.explicit_bounds.set(false);
                 window.controller.borrow_mut().take();
             }
         }
