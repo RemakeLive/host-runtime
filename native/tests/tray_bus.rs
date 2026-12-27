@@ -23,7 +23,7 @@ fn connect(address: &str) -> gio::DBusConnection {
     .unwrap()
 }
 fn pump_until(check: impl Fn() -> bool) {
-    let ctx = glib::MainContext::default();
+    let ctx = glib::MainContext::ref_thread_default();
     let end = Instant::now() + Duration::from_secs(5);
     while !check() {
         while ctx.pending() {
@@ -51,21 +51,22 @@ fn config() -> TrayConfig {
 fn absent_restarted_watcher_and_real_menu_calls() {
     let address = std::env::var("REMAKELIVE_TEST_BUS_ADDRESS")
         .expect("set explicit isolated bus; never use the user session bus");
-    let ctx = glib::MainContext::default();
-    let _guard = ctx.acquire().unwrap();
-    let client = connect(&address);
+    let context = glib::MainContext::new();
+    context.with_thread_default(|| exercise(&address)).unwrap();
+}
+fn exercise(address: &str) {
+    let client = connect(address);
     let events = Arc::new(Mutex::new(vec![]));
     let sink = events.clone();
-    let tray = Tray::on_connection(client.clone(), config(), move |e| {
-        sink.lock().unwrap().push(e)
-    })
-    .unwrap();
+    let tray = Tray::on_address(address, config(), move |e| sink.lock().unwrap().push(e)).unwrap();
     assert!(!tray.is_available());
     let registrations = Arc::new(Mutex::new(vec![]));
     let host = Arc::new(AtomicBool::new(false));
+    let fail_first = Arc::new(AtomicBool::new(true));
     let make_watcher = || {
+        let fail_first = fail_first.clone();
         let host = host.clone();
-        let watcher = connect(&address);
+        let watcher = connect(address);
         let record = registrations.clone();
         let node = gio::DBusNodeInfo::for_xml(WATCH_XML).unwrap();
         let reg = watcher
@@ -79,7 +80,12 @@ fn absent_restarted_watcher_and_real_menu_calls() {
                         Some(("/StatusNotifierItem".into(),))
                     );
                     record.lock().unwrap().push(sender.to_owned());
-                    reply.return_value(None);
+                    if fail_first.swap(false, Ordering::AcqRel) {
+                        reply
+                            .return_dbus_error("org.freedesktop.DBus.Error.Failed", "initializing");
+                    } else {
+                        reply.return_value(None);
+                    }
                 },
                 move |_, _, _, _, _| host.load(Ordering::Acquire).to_variant(),
                 |_, _, _, _, _, _| false,
@@ -106,11 +112,13 @@ fn absent_restarted_watcher_and_real_menu_calls() {
     assert!(!tray.is_available());
     host.store(true, Ordering::Release);
     pump_until(|| tray.is_available());
+    assert_eq!(registrations.lock().unwrap().len(), 2);
     host.store(false, Ordering::Release);
     pump_until(|| !tray.is_available());
     host.store(true, Ordering::Release);
     pump_until(|| tray.is_available());
-    let dest = client.unique_name().unwrap().to_string();
+    let dest = registrations.lock().unwrap().last().unwrap().clone();
+    assert_ne!(dest, client.unique_name().unwrap().as_str());
     let delivered = Arc::new(AtomicReply::default());
     let response = delivered.clone();
     watcher.call(
@@ -148,8 +156,24 @@ fn absent_restarted_watcher_and_real_menu_calls() {
     pump_until(|| !tray.is_available());
     let (watcher, reg) = make_watcher();
     pump_until(|| tray.is_available());
-    assert_eq!(registrations.lock().unwrap().len(), 2);
+    assert_eq!(registrations.lock().unwrap().len(), 3);
+    let dest = registrations.lock().unwrap().last().unwrap().clone();
     drop(tray);
+    let owner = client
+        .call_sync(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameHasOwner",
+            Some(&(dest.as_str(),).to_variant()),
+            Some(VariantTy::new("(b)").unwrap()),
+            gio::DBusCallFlags::NONE,
+            2000,
+            gio::Cancellable::NONE,
+        )
+        .unwrap();
+    assert_eq!(owner.get::<(bool,)>(), Some((false,)));
+    assert!(!client.is_closed());
     watcher.unregister_object(reg).unwrap();
     watcher.close_sync(gio::Cancellable::NONE).unwrap();
     client.close_sync(gio::Cancellable::NONE).unwrap();

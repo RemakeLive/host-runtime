@@ -217,6 +217,7 @@ struct WatchState {
     registered: bool,
     host: bool,
     probing: bool,
+    registering: bool,
 }
 impl WatchState {
     fn reset(&mut self, owner: Option<String>) {
@@ -225,6 +226,7 @@ impl WatchState {
         self.registered = false;
         self.host = false;
         self.probing = false;
+        self.registering = false;
     }
 }
 fn probe_host(
@@ -267,6 +269,52 @@ fn probe_host(
     );
 }
 
+fn register_or_probe(
+    conn: &gio::DBusConnection,
+    state: &Arc<Mutex<WatchState>>,
+    cancel: &gio::Cancellable,
+) {
+    let (owner, epoch) = {
+        let mut s = state.lock().expect("watcher state");
+        if s.registered {
+            drop(s);
+            probe_host(conn, state, cancel);
+            return;
+        }
+        if s.registering || cancel.is_cancelled() {
+            return;
+        }
+        let Some(owner) = s.owner.clone() else { return };
+        s.registering = true;
+        (owner, s.epoch)
+    };
+    let state = state.clone();
+    let reply_conn = conn.clone();
+    let reply_cancel = cancel.clone();
+    conn.call(
+        Some(&owner),
+        "/StatusNotifierWatcher",
+        WATCHER,
+        "RegisterStatusNotifierItem",
+        Some(&(ITEM_PATH,).to_variant()),
+        Some(VariantTy::UNIT),
+        gio::DBusCallFlags::NONE,
+        2000,
+        Some(cancel),
+        move |result| {
+            {
+                let mut s = state.lock().expect("watcher state");
+                if s.epoch != epoch {
+                    return;
+                }
+                s.registering = false;
+                s.registered = result.is_ok();
+            }
+            probe_host(&reply_conn, &state, &reply_cancel);
+        },
+    );
+}
+
 /// Owns registered objects and watches the session's tray service. Must be created
 /// and dropped on the GLib context that owns the host UI. No native tray is usable
 /// until the watcher acknowledges registration; keep the normal window accessible.
@@ -276,7 +324,7 @@ pub struct Tray {
     menu: Option<gio::RegistrationId>,
     watcher: Option<Box<dyn FnOnce()>>,
     state: Arc<Mutex<WatchState>>,
-    probe: Option<glib::SourceId>,
+    probe: Option<glib::Source>,
     cancel: gio::Cancellable,
 }
 impl Tray {
@@ -284,16 +332,26 @@ impl Tray {
         config: TrayConfig,
         emit: impl Fn(TrayEvent) + Send + Sync + 'static,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let connection = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)?;
-        Self::on_connection(connection, config, emit)
+        let address =
+            gio::dbus_address_get_for_bus_sync(gio::BusType::Session, gio::Cancellable::NONE)?;
+        Self::on_address(&address, config, emit)
     }
-    /// Explicit connection injection permits isolated protocol tests without a desktop bus.
-    pub fn on_connection(
-        connection: gio::DBusConnection,
+    /// A dedicated connection owns the registration until the tray drops.
+    /// Explicit bus address injection permits isolated protocol tests.
+    pub fn on_address(
+        address: &str,
         config: TrayConfig,
         emit: impl Fn(TrayEvent) + Send + Sync + 'static,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let model = Arc::new(Model::new(config)?);
+        let connection = gio::DBusConnection::for_address_sync(
+            address,
+            gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+            None,
+            gio::Cancellable::NONE,
+        )?;
+        connection.set_exit_on_close(false);
         let emit = Arc::new(emit);
         let node = gio::DBusNodeInfo::for_xml(XML)?;
         let state = Arc::new(Mutex::new(WatchState::default()));
@@ -362,35 +420,11 @@ impl Tray {
             WATCHER,
             gio::BusNameWatcherFlags::NONE,
             move |conn, _, unique| {
-                let epoch = {
-                    let mut s = state.lock().expect("watcher state");
-                    s.reset(Some(unique.into()));
-                    s.epoch
-                };
-                let state = state.clone();
-                let conn_reply = conn.clone();
-                let cancel_reply = cancel.clone();
-                conn.call(
-                    Some(unique),
-                    "/StatusNotifierWatcher",
-                    WATCHER,
-                    "RegisterStatusNotifierItem",
-                    Some(&(ITEM_PATH,).to_variant()),
-                    Some(VariantTy::UNIT),
-                    gio::DBusCallFlags::NONE,
-                    2000,
-                    Some(&cancel),
-                    move |result| {
-                        {
-                            let mut s = state.lock().expect("watcher state");
-                            if s.epoch != epoch {
-                                return;
-                            }
-                            s.registered = result.is_ok();
-                        }
-                        probe_host(&conn_reply, &state, &cancel_reply);
-                    },
-                );
+                state
+                    .lock()
+                    .expect("watcher state")
+                    .reset(Some(unique.into()));
+                register_or_probe(&conn, &state, &cancel);
             },
             move |_, _| lost.lock().expect("watcher state").reset(None),
         );
@@ -400,13 +434,22 @@ impl Tray {
         let conn = tray.connection.clone();
         let state = tray.state.clone();
         let cancel = tray.cancel.clone();
-        tray.probe = Some(glib::timeout_add_local(
+        let context = glib::MainContext::ref_thread_default();
+        let callback_context = context.clone();
+        let source = glib::timeout_source_new(
             std::time::Duration::from_secs(1),
+            Some("remakelive-tray-probe"),
+            glib::Priority::DEFAULT,
             move || {
-                probe_host(&conn, &state, &cancel);
+                // The async D-Bus call binds to the thread-default context.
+                // During a dispatch GLib does not implicitly push it.
+                let _ = callback_context
+                    .with_thread_default(|| register_or_probe(&conn, &state, &cancel));
                 glib::ControlFlow::Continue
             },
-        ));
+        );
+        source.attach(Some(&context));
+        tray.probe = Some(source);
         Ok(tray)
     }
     pub fn is_available(&self) -> bool {
@@ -419,7 +462,7 @@ impl Drop for Tray {
         self.cancel.cancel();
         self.state.lock().expect("watcher state").reset(None);
         if let Some(source) = self.probe.take() {
-            source.remove();
+            source.destroy();
         }
         if let Some(w) = self.watcher.take() {
             w();
@@ -430,6 +473,8 @@ impl Drop for Tray {
         if let Some(id) = self.item.take() {
             let _ = self.connection.unregister_object(id);
         }
+        // The watcher removes our unique sender when this dedicated connection leaves.
+        let _ = self.connection.close_sync(gio::Cancellable::NONE);
     }
 }
 
