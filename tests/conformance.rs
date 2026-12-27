@@ -116,30 +116,47 @@ async fn http_rejects_public_listeners_before_serving() {
     );
 }
 
-#[cfg(all(feature = "ipc", unix))]
+#[cfg(feature = "testkit")]
 #[tokio::test]
-async fn concurrent_binds_preserve_the_first_listener() {
-    use remakelive_host::ipc::bind_private;
-    use std::os::unix::fs::PermissionsExt;
+async fn memory_client_exercises_fragmentation_errors_and_eof() {
+    use remakelive_host::testkit::MemoryClient;
+    use tokio::time::{timeout, Duration};
+    timeout(Duration::from_secs(2), async {
+        let mut client = MemoryClient::connect(host(), 32, 256).unwrap();
+        client.send(b"{\n").await.unwrap();
+        assert_eq!(
+            client.receive(256).await.unwrap().unwrap()["error"]["code"],
+            -32700
+        );
+        client.send(&ADD.as_bytes()[..7]).await.unwrap();
+        client.send(&ADD.as_bytes()[7..]).await.unwrap();
+        client.send(b"\n").await.unwrap();
+        assert_eq!(client.receive(256).await.unwrap().unwrap()["result"], 7);
+        client.send(&[b'x'; 300]).await.unwrap();
+        client.send(b"\n").await.unwrap();
+        assert_eq!(
+            client.receive(256).await.unwrap().unwrap()["error"]["code"],
+            -32600
+        );
+        client.close_input().await.unwrap();
+        assert_eq!(client.receive(256).await.unwrap(), None);
+        client.finish().await.unwrap();
+    })
+    .await
+    .expect("bounded in-process connection stalled");
+}
 
-    let dir = std::env::temp_dir().join(format!("host-socket-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    let path = dir.join("ipc");
-    let (a, b) = tokio::join!(bind_private(&path), bind_private(&path));
-    let (listener, error) = match (a, b) {
-        (Ok(listener), Err(error)) | (Err(error), Ok(listener)) => (listener, error),
-        _ => panic!("expected one owner"),
-    };
-    assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
-    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
-    let entries: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(entries, [path.clone()], "only the final socket remains");
-    let _client = tokio::net::UnixStream::connect(&path).await.unwrap();
-    listener.accept().await.unwrap();
-    std::fs::remove_file(path).unwrap();
-    std::fs::remove_dir(dir).unwrap();
+#[cfg(feature = "testkit")]
+#[tokio::test]
+async fn memory_client_reports_oversized_unterminated_frame_at_eof() {
+    use remakelive_host::testkit::MemoryClient;
+    let mut client = MemoryClient::connect(host(), 32, 256).unwrap();
+    client.send(&[b'x'; 300]).await.unwrap();
+    client.close_input().await.unwrap();
+    assert_eq!(
+        client.receive(256).await.unwrap().unwrap()["error"]["code"],
+        -32600
+    );
+    assert_eq!(client.receive(256).await.unwrap(), None);
+    client.finish().await.unwrap();
 }

@@ -41,3 +41,11 @@ Run `cargo test --locked --features ipc,stdio,http,websocket,testkit` and `cargo
 ## Mixed workspaces
 
 When one workspace builds both graphical and headless binaries, depend on `remakelive-webview` directly in the desktop package. Enabling the convenience `webview` feature on the shared host unifies that feature across Cargo workspace members. The separate package keeps headless library tests independent of GTK and Wry.
+
+## Native Linux shell (experimental)
+
+`remakelive-native` owns a small StatusNotifierItem and flat DBusMenu adapter using the GIO/GLib ABI already required by GTK. It does not depend on `ksni`, `zbus`, or `tray-icon`. Menu actions carry IDs into the application's existing dispatcher; the application must treat session-bus activation as local UI intent, not privileged RPC. Pump the owning GLib context and keep the normal window reachable whenever `Tray::is_available()` is false. Watcher changes re-register asynchronously. A production Linux desktop uses its ordinary session bus and existing system libraries.
+
+- Portable IPC tests: `cargo test --locked --features ipc,stdio,http,websocket,testkit --lib --test conformance`. `testkit::MemoryClient` runs the same bounded RPC framing on an in-memory duplex stream.
+- OS-specific socket ownership/permissions: `cargo test --locked --features ipc --test native_ipc`. Keep this required on unrestricted Linux CI. A sandbox denying AF_UNIX cannot validate it.
+- Native tray protocol: `cargo test --locked -p remakelive-native` and `bash scripts/test-native-bus.sh`. The latter starts an ephemeral loopback TCP D-Bus with synthetic data and tests registration, requests, missing/restarted watcher. It never changes the production bus or uses a public TCP listener. Use a real KDE/GNOME session for final visual acceptance.

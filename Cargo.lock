@@ -1642,6 +1642,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "remakelive-native"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+]
+
+[[package]]
 name = "remakelive-webview"
 version = "0.1.1"
 dependencies = [

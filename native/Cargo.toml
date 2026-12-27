@@ -1,0 +1,18 @@
+[package]
+name = "remakelive-native"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.100"
+description = "Small platform-native shell adapters for RemakeLive applications"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.18.4"
+glib = "0.18.5"
+
+[features]
+bus-tests = []
+
+[[test]]
+name = "tray_bus"
+required-features = ["bus-tests"]
