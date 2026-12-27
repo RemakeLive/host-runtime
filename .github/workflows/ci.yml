@@ -1,5 +1,5 @@
 name: Host
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -21,8 +21,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: cargo test --locked -p remakelive-native
+      - run: cargo clippy --locked -p remakelive-native --all-targets -- -D warnings
+
+  # Optional compatibility check; never consumes a runner on ordinary PRs.
+  native-tray-macos:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: cargo test --locked -p remakelive-native
