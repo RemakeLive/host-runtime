@@ -11,6 +11,8 @@ struct App {
     second: Option<Window>,
     received: bool,
     closed: bool,
+    first_id: Option<WindowId>,
+    destroyed: bool,
     deadline: Instant,
 }
 impl ApplicationHandler<u8> for App {
@@ -20,6 +22,7 @@ impl ApplicationHandler<u8> for App {
                 .create_window(Window::default_attributes().with_title("First"))
                 .unwrap(),
         );
+        self.first_id = self.first.as_ref().map(|w| w.id());
         self.second = Some(
             event_loop
                 .create_window(Window::default_attributes().with_title("Second"))
@@ -27,15 +30,27 @@ impl ApplicationHandler<u8> for App {
         );
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
+            // Keep the user-event queue busy while a native close is pending.
             proxy.send_event(7).unwrap();
+            for _ in 0..4096 {
+                if proxy.send_event(8).is_err() {
+                    break;
+                }
+            }
         });
     }
     fn user_event(&mut self, _: &ActiveEventLoop, event: u8) {
-        assert_eq!(event, 7);
-        self.received = true;
-        self.first.as_ref().unwrap().close();
+        if event == 7 {
+            self.received = true;
+            self.first.as_ref().unwrap().close();
+        } else {
+            assert_eq!(event, 8);
+        }
     }
     fn window_event(&mut self, _: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if matches!(event, WindowEvent::Destroyed) && self.first_id == Some(id) {
+            self.destroyed = true;
+        }
         if matches!(event, WindowEvent::CloseRequested)
             && self.first.as_ref().is_some_and(|w| w.id() == id)
         {
@@ -44,7 +59,7 @@ impl ApplicationHandler<u8> for App {
         }
     }
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.closed {
+        if self.closed && self.destroyed {
             assert!(self.received && self.second.is_some());
             drop(self.second.take());
             event_loop.exit();
@@ -63,11 +78,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         second: None,
         received: false,
         closed: false,
+        first_id: None,
+        destroyed: false,
         deadline: Instant::now() + Duration::from_secs(5),
     };
     event_loop.run_app(&mut app)?;
     assert!(
-        app.received && app.closed,
+        app.received && app.closed && app.destroyed,
         "native close/wake did not complete"
     );
     Ok(())

@@ -425,7 +425,7 @@ impl Wake {
                 if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     break;
                 }
-                if msg.message != WM_APP + 17 || !msg.hwnd.0.is_null() {
+                if !is_thread_wake(msg.message, msg.hwnd.0.is_null()) {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
@@ -476,5 +476,19 @@ impl Wake {
         ) {
             app.sendEvent(&event);
         }
+    }
+}
+
+#[cfg(windows)]
+fn is_thread_wake(message: u32, thread_message: bool) -> bool {
+    message == ::windows::Win32::UI::WindowsAndMessaging::WM_APP + 17 && thread_message
+}
+#[cfg(all(windows, test))]
+mod windows_tests {
+    #[test]
+    fn tray_window_message_is_not_a_thread_wakeup() {
+        use ::windows::Win32::UI::WindowsAndMessaging::WM_APP;
+        assert!(super::is_thread_wake(WM_APP + 17, true));
+        assert!(!super::is_thread_wake(WM_APP + 17, false));
     }
 }
