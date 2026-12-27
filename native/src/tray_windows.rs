@@ -22,6 +22,7 @@ struct State {
     icon: HICON,
     taskbar_created: u32,
     ready: AtomicBool,
+    alive: AtomicBool,
     emit: Arc<dyn Fn(TrayEvent) + Send + Sync>,
 }
 impl Drop for State {
@@ -38,7 +39,7 @@ impl Drop for State {
     }
 }
 pub struct Tray {
-    state: Box<State>,
+    state: Rc<State>,
     hwnd: HWND,
     class: Vec<u16>,
     // The window and its callbacks belong to the creating UI thread.
@@ -131,16 +132,16 @@ impl Tray {
         emit: impl Fn(TrayEvent) + Send + Sync + 'static,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         validate(&config)?;
-        let mut state = Box::new(State {
+        let mut state = State {
             data: NOTIFYICONDATAW::default(),
             menu: ptr::null_mut(),
             icon: create_icon(&config)?,
             taskbar_created: 0,
             ready: AtomicBool::new(false),
+            alive: AtomicBool::new(true),
             emit: Arc::new(emit),
-        });
-        // All HWND and HMENU operations are on the caller's UI thread. The
-        // boxed state stays at a stable address until DestroyWindow completes.
+        };
+        // All HWND and HMENU operations are on the caller's UI thread.
         unsafe {
             state.menu = CreatePopupMenu();
             if state.menu.is_null() {
@@ -188,7 +189,7 @@ impl Tray {
                 ptr::null_mut(),
                 ptr::null_mut(),
                 instance,
-                (&mut *state as *mut State).cast(),
+                ptr::null(),
             );
             if hwnd.is_null() {
                 let error = io::Error::last_os_error();
@@ -212,6 +213,10 @@ impl Tray {
                 state.data.szTip[used..used + units.len()].copy_from_slice(units);
                 used += units.len();
             }
+            // Publish the immutable state only after the window and icon data exist.
+            // Window-procedure entries retain an Rc across nested menu tracking.
+            let state = Rc::new(state);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&state) as isize);
             let tray = Self {
                 state,
                 hwnd,
@@ -234,6 +239,7 @@ impl Tray {
 impl Drop for Tray {
     fn drop(&mut self) {
         unsafe {
+            self.state.alive.store(false, Ordering::Release);
             if self.state.ready.swap(false, Ordering::AcqRel) {
                 Shell_NotifyIconW(NIM_DELETE, &self.state.data);
             }
@@ -246,12 +252,12 @@ impl Drop for Tray {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // Win32 stores this instance pointer only until its owning Tray destroys the HWND.
     unsafe {
-        if msg == WM_NCCREATE {
-            let cs = &*(lp as *const CREATESTRUCTW);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
-        }
         let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const State;
-        if let Some(state) = state.as_ref() {
+        if !state.is_null() {
+            // The window and its owning Tray exist on the same UI thread.
+            // Acquire an independent ref before a nested native modal loop.
+            Rc::increment_strong_count(state);
+            let state = Rc::from_raw(state);
             if msg == state.taskbar_created && !state.data.hWnd.is_null() {
                 state.ready.store(
                     Shell_NotifyIconW(NIM_ADD, &state.data) != 0,
@@ -262,7 +268,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if msg == CALLBACK && wp == 1 {
                 let event = match lp as u32 {
                     WM_LBUTTONUP | WM_LBUTTONDBLCLK => Some(TrayEvent::Activate),
-                    WM_RBUTTONUP => {
+                    WM_RBUTTONUP | WM_CONTEXTMENU => {
                         let mut point = POINT::default();
                         if GetCursorPos(&mut point) == 0 {
                             return 0;
@@ -270,15 +276,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         SetForegroundWindow(hwnd);
                         let id = TrackPopupMenu(
                             state.menu,
-                            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
                             point.x,
                             point.y,
                             0,
                             hwnd,
                             ptr::null(),
                         );
-                        PostMessageW(hwnd, WM_NULL, 0, 0);
-                        (id > 0).then_some(TrayEvent::Menu(id))
+                        if state.alive.load(Ordering::Acquire) {
+                            PostMessageW(hwnd, WM_NULL, 0, 0);
+                            (id > 0).then_some(TrayEvent::Menu(id))
+                        } else {
+                            None
+                        }
                     }
                     _ => None,
                 };
@@ -291,5 +301,40 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
         }
         DefWindowProcW(hwnd, msg, wp, lp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+
+    #[test]
+    fn native_window_dispatches_and_releases_instance() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let captured = events.clone();
+        let tray = Tray::new(
+            TrayConfig {
+                id: "test".into(),
+                title: "Test".into(),
+                width: 2,
+                height: 2,
+                rgba: vec![255; 16],
+                menu: vec![],
+            },
+            move |event| captured.lock().unwrap().push(event),
+        )
+        .unwrap();
+        let hwnd = tray.hwnd;
+        // No Explorer interaction is required: use the real callback window
+        // and synthetic shell notifications.
+        unsafe {
+            SendMessageW(hwnd, CALLBACK, 2, WM_LBUTTONUP as isize);
+            SendMessageW(hwnd, CALLBACK, 1, WM_LBUTTONUP as isize);
+        }
+        assert_eq!(*events.lock().unwrap(), vec![TrayEvent::Activate]);
+        drop(tray);
+        assert_eq!(unsafe { IsWindow(hwnd) }, 0);
     }
 }
