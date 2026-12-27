@@ -42,7 +42,7 @@ Run `cargo test --locked --features ipc,stdio,http,websocket,testkit` and `cargo
 
 When one workspace builds both graphical and headless binaries, depend on `remakelive-webview` directly in the desktop package. Enabling the convenience `webview` feature on the shared host unifies that feature across Cargo workspace members. The separate package keeps headless library tests independent of GTK and WebView engines.
 
-## Native system tray (experimental)
+## Native system tray 
 
 `remakelive-native` owns a small StatusNotifierItem and flat DBusMenu adapter using the GIO/GLib ABI already required by GTK. It does not depend on `ksni`, `zbus`, or `tray-icon`. Menu actions carry IDs into the application's existing dispatcher; the application must treat session-bus activation as local UI intent, not privileged RPC. Pump the owning GLib context and keep the normal window reachable whenever `Tray::is_available()` is false. Watcher changes re-register asynchronously. A production Linux desktop uses its ordinary session bus and existing system libraries. Windows uses Shell_NotifyIconW and owns a small hidden top-level HWND to receive notification events and Explorer restarts. macOS uses an AppKit NSStatusItem and NSMenu on the main thread; the Show item restores the window. No tray-icon crate is needed by these adapters. The same TrayConfig, TrayEvent and availability API are used for all three. Native interactive tests are separate from protocol and model tests; Windows and macOS GUI behavior must be checked in their respective desktop sessions.
 
