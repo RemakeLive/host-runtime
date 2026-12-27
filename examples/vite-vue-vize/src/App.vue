@@ -6,6 +6,7 @@ const status = ref('Waiting for the native host');
 const text = ref('Hello from Vue');
 let id = 0;
 let timeout: ReturnType<typeof setTimeout> | undefined;
+function inspect() { host.ipc?.postMessage('open-devtools'); }
 function echo() {
   if (!host.ipc) { status.value = 'Open this page in the native Rust host'; return; }
   status.value = 'Waiting…';
@@ -38,6 +39,7 @@ onUnmounted(() => { clearTimeout(timeout); delete host.__webview_on_message__; }
       <input id="message" v-model="text" maxlength="256" />
       <button>Send to Rust</button>
     </form>
+    <button type="button" @click="inspect">Open DevTools</button>
     <output aria-live="polite">{{ status }}</output>
   </main>
 </template>

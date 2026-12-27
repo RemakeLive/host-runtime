@@ -16,7 +16,7 @@ From the repository root in another terminal:
 cargo run --locked --features webview --example vite_vue_vize -- --dev
 ```
 
-Only the loopback Vite origin is allowed. The Vite server must be running.
+Only the loopback Vite origin is allowed. The Vite server must be running. The Open DevTools button opens the native WebKit inspector or WebView2 DevTools in development mode.
 
 ## Packaged assets
 

@@ -71,11 +71,20 @@ fn run(
     let app_origin = loop_url.to_owned();
     let message_origin = app_origin.clone();
     let config = ViewConfig::new(loop_url)
+        .devtools(dev)
         .data_directory(dir)
         .allow_navigation(move |url| url == app_origin || url == format!("{app_origin}index.html"))
         .on_message(
             move |url| url == message_origin || url == format!("{message_origin}index.html"),
             move |request| {
+                if request.body() == "open-devtools" && dev {
+                    if let Some(cell) = weak.upgrade() {
+                        if let Some(view) = cell.get() {
+                            view.open_devtools();
+                        }
+                    }
+                    return;
+                }
                 if request.body() == "vue-rendered" && smoke {
                     completed.set(true);
                     if let Some(window) = weak_window.upgrade() {
