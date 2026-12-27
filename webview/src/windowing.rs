@@ -282,6 +282,9 @@ pub mod event_loop {
                         break;
                     }
                 }
+                if a.exit.get() {
+                    break;
+                }
                 for _ in 0..256 {
                     let event = a.events.borrow_mut().pop_front();
                     let Some((id, event)) = event else { break };

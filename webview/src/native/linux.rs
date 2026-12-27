@@ -9,6 +9,25 @@ use crate::windowing::{
 use gtk::{gio, glib, prelude::*};
 use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn inspector_shortcut(key: gtk::gdk::keys::Key, state: gtk::gdk::ModifierType) -> bool {
+    use gtk::gdk::{keys::constants, ModifierType as M};
+    let modifiers = state
+        & (M::CONTROL_MASK
+            | M::SHIFT_MASK
+            | M::MOD1_MASK
+            | M::SUPER_MASK
+            | M::META_MASK
+            | M::HYPER_MASK);
+    (key == constants::F12 && modifiers.is_empty())
+        || ((key == constants::I || key == constants::i)
+            && modifiers == (M::CONTROL_MASK | M::SHIFT_MASK))
+}
+
+fn inspector_enabled(view: &webkit2gtk::WebView) -> bool {
+    WebViewExt::settings(view).is_some_and(|s| s.enables_developer_extras())
+}
+
 use javascriptcore::ValueExt;
 use webkit2gtk::{
     DownloadExt, NavigationPolicyDecisionExt, PolicyDecisionExt, SecurityManagerExt, SettingsExt,
@@ -113,7 +132,17 @@ impl DesktopWindow {
             q.borrow_mut().push_back((id, WindowEvent::Focused(false)));
             glib::Propagation::Proceed
         });
-        this.window.connect_key_press_event(move |_, e| {
+        this.window.connect_key_press_event(move |window, e| {
+            // The focused WebView handles its native inspector shortcut below.
+            // Do not enqueue a second F12 for application event handlers.
+            if inspector_shortcut(e.keyval(), e.state())
+                && window
+                    .focused_widget()
+                    .and_then(|w| w.downcast::<webkit2gtk::WebView>().ok())
+                    .is_some_and(|v| inspector_enabled(&v))
+            {
+                return glib::Propagation::Proceed;
+            }
             let key = match e.keyval() {
                 gtk::gdk::keys::constants::F5 => KeyCode::F5,
                 gtk::gdk::keys::constants::F12 => KeyCode::F12,
@@ -294,6 +323,20 @@ impl WebView {
             .user_content_manager(&manager)
             .settings(&settings)
             .build();
+        // GTK dispatches the focused widget's key event before WebKit's default
+        // handler. Register on the view itself, including standalone windows
+        // that do not use the application's event loop.
+        if config.devtools {
+            view.connect_key_press_event(|view, event| {
+                if inspector_shortcut(event.keyval(), event.state()) && inspector_enabled(view) {
+                    if let Some(inspector) = view.inspector() {
+                        inspector.show();
+                        return glib::Propagation::Stop;
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
         if config.message.is_some() {
             // Expose bridge only to the top frame. The origin and caller's
             // per-document capability still gate delivery on the Rust side.
@@ -501,8 +544,10 @@ impl WebView {
         self.view.clone()
     }
     pub fn open_devtools(&self) {
-        if let Some(inspector) = self.view.inspector() {
-            inspector.show();
+        if inspector_enabled(&self.view) {
+            if let Some(inspector) = self.view.inspector() {
+                inspector.show();
+            }
         }
     }
 }
@@ -519,5 +564,25 @@ impl Drop for WebView {
         {
             parent.remove(&self.view);
         }
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+    use gtk::gdk::{keys::constants as K, ModifierType as M};
+    #[test]
+    fn only_inspector_shortcuts_match() {
+        assert!(inspector_shortcut(K::F12, M::empty()));
+        assert!(inspector_shortcut(K::F12, M::LOCK_MASK));
+        assert!(inspector_shortcut(K::I, M::CONTROL_MASK | M::SHIFT_MASK));
+        assert!(inspector_shortcut(K::i, M::CONTROL_MASK | M::SHIFT_MASK));
+        assert!(!inspector_shortcut(K::i, M::CONTROL_MASK));
+        assert!(!inspector_shortcut(K::F12, M::MOD1_MASK));
+        assert!(!inspector_shortcut(
+            K::I,
+            M::CONTROL_MASK | M::SHIFT_MASK | M::SUPER_MASK
+        ));
+        assert!(!inspector_shortcut(K::F5, M::empty()));
     }
 }

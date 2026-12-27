@@ -25,7 +25,9 @@ fn valid_target(uri: &str) -> bool {
     let Ok(uri) = raw.parse::<http::Uri>() else {
         return false;
     };
-    uri.scheme_str().is_some() && uri.authority().is_some_and(|a| !a.as_str().contains('@'))
+    uri.scheme_str()
+        .is_some_and(|scheme| matches!(scheme, "http" | "https") || valid_scheme(scheme))
+        && uri.authority().is_some_and(|a| !a.as_str().contains('@'))
 }
 
 pub struct ViewConfig {
@@ -200,6 +202,16 @@ mod tests {
         assert!(c.check().is_ok());
         assert!(!(c.navigation)("https://example.test.evil/"));
         assert!(!(c.navigation)("file:///home/user/file"));
+        let broad = ViewConfig::new("https://example.test/").allow_navigation(|_| true);
+        for url in [
+            "file://localhost/etc/passwd",
+            "ftp://example.test/",
+            "javascript://example.test/",
+            "unknown://example.test/",
+        ] {
+            assert!(!(broad.navigation)(url), "{url}");
+        }
+        assert!((broad.navigation)("remake-demo://app/index.html"));
         assert!(ViewConfig::new("https://example.test")
             .protocol("http", |_| denied())
             .is_err());

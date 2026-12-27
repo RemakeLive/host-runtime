@@ -14,3 +14,7 @@ Test the entire application, not merely the sample, before shipping: main window
 ## Initialization scripts
 
 `initialization_script` / `with_owner_initialization_script` is for owner-only initialization. WebView2 injects document-created scripts into every frame, so the native host wraps that form with a top-frame guard. The compatible `with_initialization_script` keeps WebView2’s unchanged all-frame behavior on Windows and top-frame injection on Linux/macOS. Use `global_initialization_script` / `with_global_initialization_script` for scripts that rely on persistent global lexical declarations (`const`, `let`, `class`). Those scripts execute unchanged in all frames on every platform; do not place secrets or privileged operations in them. The IPC capability is separately injected only in the main frame and is still validated by the host.
+
+## DevTools
+
+Linux WebKitGTK views with developer tools enabled support **F12** and **Ctrl+Shift+I** with the web content focused, including standalone windows and embedded GTK containers. Disabled views cannot be opened through the native shortcut or the programmatic open method. Windows and macOS retain platform-specific inspector behavior.

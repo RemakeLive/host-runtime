@@ -76,3 +76,29 @@ test('automatic retry survives a failed probe and stops on expiration', async ()
   expect(attempts).toBe(2);
   socket.detach();
 });
+
+test('a delayed reply to a replaced WebView client cannot complete the new request', async () => {
+  const requests: Array<{id: number}> = [];
+  const target = {
+    ipc: {postMessage(raw: string) { requests.push(JSON.parse(raw)); }},
+    __webview_on_message__: undefined as undefined | ((raw: string) => void),
+  };
+  const old = createClient(createWebViewTransport(target));
+  const earlier = old.invoke('old').catch(error => error);
+  const current = createClient(createWebViewTransport(target));
+  try {
+    old.close();
+    let resolved = false;
+    const latest = current.invoke('current').then(value => { resolved = true; return value; });
+    expect(requests[0]!.id).not.toEqual(requests[1]!.id);
+    target.__webview_on_message__?.(JSON.stringify({jsonrpc: '2.0', id: requests[0]!.id, result: 'stale'}));
+    await Promise.resolve();
+    expect(resolved).toBe(false);
+    target.__webview_on_message__?.(JSON.stringify({jsonrpc: '2.0', id: requests[1]!.id, result: 'current'}));
+    expect(await latest).toBe('current');
+    expect(await earlier).toMatchObject({ message: 'client closed' });
+  } finally {
+    old.close();
+    current.close();
+  }
+});
