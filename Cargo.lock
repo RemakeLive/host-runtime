@@ -949,6 +949,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "remakelive-keyring"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.101.0",
+ "zeroize",
+]
+
+[[package]]
 name = "remakelive-native"
 version = "0.1.0"
 dependencies = [
@@ -1648,6 +1656,12 @@ checksum = "f593a95398737aeed53e489c785df13f3618e41dbcd6718c6addbf1395aa6876"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zmij"

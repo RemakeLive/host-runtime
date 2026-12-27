@@ -1,0 +1,48 @@
+name: Native credential store experiment
+on:
+  pull_request:
+    paths: [keyring/**, Cargo.toml, Cargo.lock, .github/workflows/native-keyring.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: sudo apt-get update && sudo apt-get install -y libsecret-1-0 gnome-keyring dbus-x11
+      - run: cargo test --locked -p remakelive-keyring && cargo clippy --locked -p remakelive-keyring --all-targets -- -D warnings
+      - name: Disposable native Secret Service roundtrip
+        shell: bash
+        run: |
+          set -euo pipefail
+          isolated="$(mktemp -d)"
+          trap 'rm -rf "$isolated"' EXIT
+          export XDG_DATA_HOME="$isolated/data" XDG_CONFIG_HOME="$isolated/config" XDG_RUNTIME_DIR="$isolated/run"
+          mkdir -m 700 -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
+          dbus-run-session -- bash -euc '
+            printf %s synthetic-test-unlock | gnome-keyring-daemon --unlock --components=secrets
+            cargo test --locked -p remakelive-keyring --test native_store synthetic_roundtrip -- --ignored --exact
+          '
+      - name: Missing native service fails closed
+        run: |
+          isolated="$(mktemp -d)"
+          trap 'rm -rf "$isolated"' EXIT
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$isolated/absent"
+          cargo test --locked -p remakelive-keyring --test native_store unavailable_store_fails_closed -- --ignored --exact
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: cargo test --locked -p remakelive-keyring && cargo clippy --locked -p remakelive-keyring --all-targets -- -D warnings
+      - run: cargo test --locked -p remakelive-keyring --test native_store synthetic_roundtrip -- --ignored --exact
+  macos:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: cargo test --locked -p remakelive-keyring && cargo clippy --locked -p remakelive-keyring --all-targets -- -D warnings
+      - run: cargo test --locked -p remakelive-keyring --test native_store synthetic_roundtrip -- --ignored --exact
