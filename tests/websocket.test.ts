@@ -217,3 +217,62 @@ test('manual reconnect mode reports the loss without scheduling another socket',
     transport.detach();
   }
 });
+
+test('attaching during an explicit session probe preserves the connection attempt', async () => {
+  const probes: Array<(state: 'ok') => void> = [];
+  const {transport, sockets} = fixture({session: {probe: () => new Promise(resolve => probes.push(resolve))}});
+  try {
+    const opening = transport.connect();
+    transport.attach(mock(), mock(), mock());
+    expect(probes).toHaveLength(1);
+    probes[0]!('ok');
+    await Bun.sleep(0);
+    expect(sockets).toHaveLength(1);
+    sockets[0]!.open();
+    await opening;
+  } finally {
+    transport.detach();
+  }
+});
+
+test('retries after a transient synchronous socket constructor failure', async () => {
+  let attempts = 0;
+  const retrySocket = new Socket();
+  let created!: () => void;
+  const retried = new Promise<void>(resolve => { created = resolve; });
+  const transport = createWebSocketTransport({
+    url: SOCKET_URL,
+    socket() {
+      if (++attempts === 1) throw new Error('temporary socket failure');
+      created();
+      return retrySocket as unknown as WebSocket;
+    },
+  });
+  try {
+    await expect(transport.connect()).rejects.toThrow('temporary socket failure');
+    await retried;
+    retrySocket.open();
+    transport.send('recovered');
+    expect(retrySocket.sent).toEqual(['recovered']);
+  } finally {
+    transport.detach();
+  }
+});
+
+test('synchronous probe failure is an unavailable session and is retried', async () => {
+  let attempts = 0;
+  const transport = createWebSocketTransport({
+    url: SOCKET_URL,
+    session: {probe() {
+      if (++attempts === 1) throw new Error('temporary probe failure');
+      return Promise.resolve('expired');
+    }},
+  });
+  try {
+    await expect(transport.connect()).rejects.toThrow('unavailable');
+    await Bun.sleep(650);
+    expect(attempts).toBe(2);
+  } finally {
+    transport.detach();
+  }
+});

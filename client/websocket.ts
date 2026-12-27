@@ -33,6 +33,7 @@ export function createWebSocketTransport(options: {
   let retry: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
   let cancelOpening: (() => void) | undefined;
+  let probing: number | undefined;
   let wasConnected = false;
   const initialMessages: string[] = [];
   let initialBytes = 0;
@@ -63,7 +64,18 @@ export function createWebSocketTransport(options: {
     stopped = false;
     options.status?.(wasConnected ? `Reconnecting to ${options.name ?? 'host'}…` : `Connecting to ${options.name ?? 'host'}…`);
     const open = (): Promise<void> => new Promise((resolve, reject) => {
-      const current = makeSocket(options.url);
+      let current: WebSocket;
+      try {
+        current = makeSocket(options.url);
+      } catch (error) {
+        // The constructor can fail synchronously; there is no socket close
+        // event to drive retries in that case.
+        options.sessionState?.('unavailable');
+        options.status?.('Local host unavailable.');
+        scheduleRetry(ticket);
+        reject(error);
+        return;
+      }
       socket = current;
       const deadline = setTimeout(() => current.close(), 10_000);
       cancelOpening = () => {
@@ -113,7 +125,15 @@ export function createWebSocketTransport(options: {
       current.onerror = () => { if (socket === current && !stopped) current.close(); };
     });
     if (!options.session) return open();
-    return options.session.probe().catch(() => 'unavailable' as const).then((state) => {
+    probing = ticket;
+    let probe: Promise<LocalSessionState>;
+    try {
+      probe = options.session.probe();
+    } catch {
+      probe = Promise.resolve('unavailable');
+    }
+    return probe.catch(() => 'unavailable' as const).then((state) => {
+      if (probing === ticket) probing = undefined;
       if (stopped || ticket !== generation) throw new Error('Local browser connection cancelled');
       if (state === 'ok') return open();
       options.sessionState?.(state);
@@ -140,11 +160,12 @@ export function createWebSocketTransport(options: {
       for (const message of initialMessages.splice(0)) onMessage(message);
       initialBytes = 0;
       if (initialGap) { initialGap = false; onReconnect(); }
-      if (!socket && !retry) void connect().catch(() => {});
+      if (!socket && retry === undefined && probing === undefined) void connect().catch(() => {});
     },
     detach() {
       generation++;
       stopped = true;
+      probing = undefined;
       clearTimeout(retry);
       retry = undefined;
       const previous = socket; socket = undefined;

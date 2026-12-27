@@ -282,6 +282,9 @@ pub mod event_loop {
                         break;
                     }
                 }
+                if a.exit.get() {
+                    break;
+                }
                 for _ in 0..256 {
                     let event = a.events.borrow_mut().pop_front();
                     let Some((id, event)) = event else { break };
@@ -301,16 +304,20 @@ pub mod event_loop {
                 // before sleeping; a concurrently posted native wake remains set.
                 if let Ok(event) = self.rx.try_recv() {
                     app.user_event(a, event);
-                    if !a.exit.get() {
-                        self.proxy.wake.wait(ControlFlow::Poll);
+                    if !a.exit.get() && !self.proxy.wake.wait_and_continue(ControlFlow::Poll) {
+                        a.exit.set(true);
                     }
                     continue;
                 }
                 if !a.events.borrow().is_empty() {
-                    self.proxy.wake.wait(ControlFlow::Poll);
+                    if !self.proxy.wake.wait_and_continue(ControlFlow::Poll) {
+                        a.exit.set(true);
+                    }
                     continue;
                 }
-                self.proxy.wake.wait(a.flow.get());
+                if !self.proxy.wake.wait_and_continue(a.flow.get()) {
+                    break;
+                }
             }
             Ok(())
         }
@@ -384,32 +391,34 @@ impl Wake {
 }
 #[cfg(windows)]
 #[derive(Clone)]
-struct Wake(u32);
+struct Wake(Arc<std::os::windows::io::OwnedHandle>);
 #[cfg(windows)]
 #[allow(unsafe_code)]
 impl Wake {
     fn new() -> crate::native::Result<Self> {
+        use std::os::windows::io::FromRawHandle;
         unsafe {
-            use ::windows::Win32::{
-                System::Threading::GetCurrentThreadId, UI::WindowsAndMessaging::*,
-            };
-            let mut msg = MSG::default();
-            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-            Ok(Self(GetCurrentThreadId()))
+            use ::windows::{core::PCWSTR, Win32::System::Threading::CreateEventW};
+            let event = CreateEventW(None, false, false, PCWSTR::null())?;
+            Ok(Self(Arc::new(
+                std::os::windows::io::OwnedHandle::from_raw_handle(event.0),
+            )))
         }
     }
     fn wake(&self) {
+        use std::os::windows::io::AsRawHandle;
         unsafe {
-            use ::windows::Win32::{
-                Foundation::{LPARAM, WPARAM},
-                UI::WindowsAndMessaging::*,
-            };
-            let _ = PostThreadMessageW(self.0, WM_APP + 17, WPARAM(0), LPARAM(0));
+            use ::windows::Win32::{Foundation::HANDLE, System::Threading::SetEvent};
+            let _ = SetEvent(HANDLE(self.0.as_raw_handle()));
         }
     }
-    fn wait(&self, flow: event_loop::ControlFlow) {
+    fn wait_and_continue(&self, flow: event_loop::ControlFlow) -> bool {
+        use std::os::windows::io::AsRawHandle;
         unsafe {
-            use ::windows::Win32::UI::WindowsAndMessaging::*;
+            use ::windows::Win32::{
+                Foundation::{HANDLE, WAIT_FAILED},
+                UI::WindowsAndMessaging::*,
+            };
             let timeout = match flow {
                 event_loop::ControlFlow::Poll => 0,
                 event_loop::ControlFlow::Wait => u32::MAX,
@@ -419,18 +428,37 @@ impl Wake {
                         .min(u128::from(u32::MAX - 1)) as u32
                 }
             };
-            let _ = MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            // An auto-reset event coalesces producer notifications without
+            // filling the Win32 thread message queue or losing a wake.
+            if MsgWaitForMultipleObjectsEx(
+                Some(&[HANDLE(self.0.as_raw_handle())]),
+                timeout,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            ) == WAIT_FAILED
+            {
+                return false;
+            }
             let mut msg = MSG::default();
             for _ in 0..256 {
                 if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     break;
                 }
-                if !is_thread_wake(msg.message, msg.hwnd.0.is_null()) {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+                if msg.message == WM_QUIT {
+                    return false;
                 }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
             }
+            true
         }
+    }
+}
+#[cfg(not(windows))]
+impl Wake {
+    fn wait_and_continue(&self, flow: event_loop::ControlFlow) -> bool {
+        self.wait(flow);
+        true
     }
 }
 
@@ -457,38 +485,26 @@ impl Wake {
         });
     }
     fn wait(&self, flow: event_loop::ControlFlow) {
-        use objc2_app_kit::{NSApplication, NSEventMask};
-        use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
-        let mtm = objc2::MainThreadMarker::new().expect("AppKit event thread");
-        let app = NSApplication::sharedApplication(mtm);
-        let date = match flow {
-            event_loop::ControlFlow::Poll => NSDate::distantPast(),
-            event_loop::ControlFlow::Wait => NSDate::distantFuture(),
-            event_loop::ControlFlow::WaitUntil(d) => NSDate::dateWithTimeIntervalSinceNow(
-                d.saturating_duration_since(Instant::now()).as_secs_f64(),
-            ),
-        };
-        if let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
-            NSEventMask::Any,
-            Some(&date),
-            unsafe { NSDefaultRunLoopMode },
-            true,
-        ) {
-            app.sendEvent(&event);
-        }
-    }
-}
-
-#[cfg(windows)]
-fn is_thread_wake(message: u32, thread_message: bool) -> bool {
-    message == ::windows::Win32::UI::WindowsAndMessaging::WM_APP + 17 && thread_message
-}
-#[cfg(all(windows, test))]
-mod windows_tests {
-    #[test]
-    fn tray_window_message_is_not_a_thread_wakeup() {
-        use ::windows::Win32::UI::WindowsAndMessaging::WM_APP;
-        assert!(super::is_thread_wake(WM_APP + 17, true));
-        assert!(!super::is_thread_wake(WM_APP + 17, false));
+        objc2::rc::autoreleasepool(|_| {
+            use objc2_app_kit::{NSApplication, NSEventMask};
+            use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
+            let mtm = objc2::MainThreadMarker::new().expect("AppKit event thread");
+            let app = NSApplication::sharedApplication(mtm);
+            let date = match flow {
+                event_loop::ControlFlow::Poll => NSDate::distantPast(),
+                event_loop::ControlFlow::Wait => NSDate::distantFuture(),
+                event_loop::ControlFlow::WaitUntil(d) => NSDate::dateWithTimeIntervalSinceNow(
+                    d.saturating_duration_since(Instant::now()).as_secs_f64(),
+                ),
+            };
+            if let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                NSEventMask::Any,
+                Some(&date),
+                unsafe { NSDefaultRunLoopMode },
+                true,
+            ) {
+                app.sendEvent(&event);
+            }
+        });
     }
 }

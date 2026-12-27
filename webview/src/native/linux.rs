@@ -9,6 +9,25 @@ use crate::windowing::{
 use gtk::{gio, glib, prelude::*};
 use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn inspector_shortcut(key: gtk::gdk::keys::Key, state: gtk::gdk::ModifierType) -> bool {
+    use gtk::gdk::{keys::constants, ModifierType as M};
+    let modifiers = state
+        & (M::CONTROL_MASK
+            | M::SHIFT_MASK
+            | M::MOD1_MASK
+            | M::SUPER_MASK
+            | M::META_MASK
+            | M::HYPER_MASK);
+    (key == constants::F12 && modifiers.is_empty())
+        || ((key == constants::I || key == constants::i)
+            && modifiers == (M::CONTROL_MASK | M::SHIFT_MASK))
+}
+
+fn inspector_enabled(view: &webkit2gtk::WebView) -> bool {
+    WebViewExt::settings(view).is_some_and(|s| s.enables_developer_extras())
+}
+
 use javascriptcore::ValueExt;
 use webkit2gtk::{
     DownloadExt, NavigationPolicyDecisionExt, PolicyDecisionExt, SecurityManagerExt, SettingsExt,
@@ -25,6 +44,8 @@ pub struct DesktopWindow {
     id: WindowId,
     window: gtk::Window,
     content: gtk::Box,
+    direct_loop: Option<glib::MainLoop>,
+    closed: Rc<std::cell::Cell<bool>>,
 }
 impl DesktopWindow {
     pub fn new(title: &str, width: i32, height: i32) -> Result<Self> {
@@ -39,14 +60,22 @@ impl DesktopWindow {
         window.set_default_size(width.max(1), height.max(1));
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         window.add(&content);
-        window.connect_delete_event(|_, _| {
-            gtk::main_quit();
+        let direct_loop = glib::MainLoop::new(None, false);
+        let closed = Rc::new(std::cell::Cell::new(false));
+        let loop_ = direct_loop.clone();
+        let flag = closed.clone();
+        window.connect_delete_event(move |window, _| {
+            flag.set(true);
+            window.hide();
+            loop_.quit();
             glib::Propagation::Stop
         });
         Ok(Self {
             id: WindowId::from(NEXT_ID.fetch_add(1, Ordering::Relaxed)),
             window,
             content,
+            direct_loop: Some(direct_loop),
+            closed,
         })
     }
     pub fn default_attributes() -> WindowAttributes {
@@ -60,6 +89,8 @@ impl DesktopWindow {
             id: WindowId::from(NEXT_ID.fetch_add(1, Ordering::Relaxed)),
             window: gtk::Window::new(gtk::WindowType::Toplevel),
             content: gtk::Box::new(gtk::Orientation::Vertical, 0),
+            direct_loop: None,
+            closed: Rc::new(std::cell::Cell::new(false)),
         };
         this.window.add(&this.content);
         this.content.show();
@@ -113,7 +144,17 @@ impl DesktopWindow {
             q.borrow_mut().push_back((id, WindowEvent::Focused(false)));
             glib::Propagation::Proceed
         });
-        this.window.connect_key_press_event(move |_, e| {
+        this.window.connect_key_press_event(move |window, e| {
+            // The focused WebView handles its native inspector shortcut below.
+            // Do not enqueue a second F12 for application event handlers.
+            if inspector_shortcut(e.keyval(), e.state())
+                && window
+                    .focused_widget()
+                    .and_then(|w| w.downcast::<webkit2gtk::WebView>().ok())
+                    .is_some_and(|v| inspector_enabled(&v))
+            {
+                return glib::Propagation::Proceed;
+            }
             let key = match e.keyval() {
                 gtk::gdk::keys::constants::F5 => KeyCode::F5,
                 gtk::gdk::keys::constants::F12 => KeyCode::F12,
@@ -161,11 +202,22 @@ impl DesktopWindow {
         self.window.show_all();
     }
     pub fn run(&self) {
+        if self.closed.get() {
+            return;
+        }
         self.show();
-        gtk::main();
+        if let Some(loop_) = &self.direct_loop {
+            loop_.run();
+        }
     }
     pub fn close(&self) {
-        self.window.close();
+        if let Some(loop_) = &self.direct_loop {
+            self.closed.set(true);
+            self.window.hide();
+            loop_.quit();
+        } else {
+            self.window.close();
+        }
     }
 }
 #[allow(unsafe_code)]
@@ -294,12 +346,30 @@ impl WebView {
             .user_content_manager(&manager)
             .settings(&settings)
             .build();
+        // GTK dispatches the focused widget's key event before WebKit's default
+        // handler. Register on the view itself, including standalone windows
+        // that do not use the application's event loop.
+        if config.devtools {
+            view.connect_key_press_event(|view, event| {
+                if inspector_shortcut(event.keyval(), event.state()) && inspector_enabled(view) {
+                    if let Some(inspector) = view.inspector() {
+                        inspector.show();
+                        return glib::Propagation::Stop;
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
         if config.message.is_some() {
             // Expose bridge only to the top frame. The origin and caller's
-            // per-document capability still gate delivery on the Rust side.
+            // per-view capability plus captured document URL still gate delivery on the Rust side.
             manager.add_script(&webkit2gtk::UserScript::new(
-                &config.bridge_script("window.webkit.messageHandlers.remakeHost.postMessage.bind(window.webkit.messageHandlers.remakeHost)"),
-                UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
+                &config.linux_bridge_script(),
+                UserContentInjectedFrames::TopFrame,
+                UserScriptInjectionTime::Start,
+                &[],
+                &[],
+            ));
         }
         for (script, owner_only) in &config.scripts {
             manager.add_script(&webkit2gtk::UserScript::new(
@@ -317,6 +387,18 @@ impl WebView {
         let callback = config.clone();
         view.connect_decide_policy(move |_, decision, kind| {
             if matches!(kind, PolicyDecisionType::NewWindowAction) {
+                if let Some(callback) = &callback.popup {
+                    if let Some(url) = decision
+                        .clone()
+                        .downcast::<NavigationPolicyDecision>()
+                        .ok()
+                        .and_then(|n| n.navigation_action())
+                        .and_then(|a| a.request())
+                        .and_then(|r| r.uri())
+                    {
+                        callback(url.to_string());
+                    }
+                }
                 decision.ignore();
                 return true;
             }
@@ -407,7 +489,7 @@ impl WebView {
                         return;
                     }
                     let message = value.to_str().to_string();
-                    deliver_message(&config, source.as_str(), message);
+                    deliver_linux_message(&config, source.as_str(), message);
                 });
             if !manager.register_script_message_handler("remakeHost") {
                 manager.disconnect(id);
@@ -501,8 +583,10 @@ impl WebView {
         self.view.clone()
     }
     pub fn open_devtools(&self) {
-        if let Some(inspector) = self.view.inspector() {
-            inspector.show();
+        if inspector_enabled(&self.view) {
+            if let Some(inspector) = self.view.inspector() {
+                inspector.show();
+            }
         }
     }
 }
@@ -519,5 +603,25 @@ impl Drop for WebView {
         {
             parent.remove(&self.view);
         }
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+    use gtk::gdk::{keys::constants as K, ModifierType as M};
+    #[test]
+    fn only_inspector_shortcuts_match() {
+        assert!(inspector_shortcut(K::F12, M::empty()));
+        assert!(inspector_shortcut(K::F12, M::LOCK_MASK));
+        assert!(inspector_shortcut(K::I, M::CONTROL_MASK | M::SHIFT_MASK));
+        assert!(inspector_shortcut(K::i, M::CONTROL_MASK | M::SHIFT_MASK));
+        assert!(!inspector_shortcut(K::i, M::CONTROL_MASK));
+        assert!(!inspector_shortcut(K::F12, M::MOD1_MASK));
+        assert!(!inspector_shortcut(
+            K::I,
+            M::CONTROL_MASK | M::SHIFT_MASK | M::SUPER_MASK
+        ));
+        assert!(!inspector_shortcut(K::F5, M::empty()));
     }
 }

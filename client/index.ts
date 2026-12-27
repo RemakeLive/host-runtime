@@ -34,8 +34,10 @@ export function createWebViewTransport(
   };
 }
 
+// A replacement client may receive replies for an older client on the same
+// WebView bridge. IDs must be unique across clients, not just within a client.
+let nextRequestId = 0;
 export function createClient(transport: ControlTransport, timeout = 15000) {
-  let next = 0;
   let closed = false;
   const pending = new Map<number, (error?: Error, data?: unknown) => void>();
   const topics = new Map<string, Set<(data: unknown) => void>>();
@@ -64,7 +66,7 @@ export function createClient(transport: ControlTransport, timeout = 15000) {
     invoke<T = unknown>(method: string, params: unknown = {}): Promise<T> {
       return new Promise((resolve, reject) => {
         if (closed) return reject(new Error('client closed'));
-        const id = ++next;
+        const id = ++nextRequestId;
         const timer = setTimeout(() => finish(new Error('request timed out')), timeout);
         function finish(error?: Error, data?: unknown) {
           clearTimeout(timer);
