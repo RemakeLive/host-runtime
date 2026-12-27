@@ -1,0 +1,50 @@
+name: Vite Vue Vize native example
+on:
+  pull_request:
+    paths:
+      - 'examples/vite-vue-vize/**'
+      - 'examples/vite_vue_vize.rs'
+      - 'webview/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/example-vite-vue-vize.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-example:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev xvfb
+      - working-directory: examples/vite-vue-vize
+        run: bun install --frozen-lockfile && bun run check && bun run build
+      - if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: xvfb-run -a cargo run --locked --features webview --example vite_vue_vize -- --smoke
+      - if: runner.os == 'Windows'
+        timeout-minutes: 3
+        run: cargo run --locked --features webview --example vite_vue_vize -- --smoke
+      - if: runner.os == 'Linux'
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          ( cd examples/vite-vue-vize && exec bun run dev ) &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in {1..30}; do
+            if curl -fsS http://127.0.0.1:5173/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:5173/ >/dev/null
+          xvfb-run -a cargo run --locked --features webview --example vite_vue_vize -- --dev --smoke

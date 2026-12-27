@@ -49,3 +49,5 @@ When one workspace builds both graphical and headless binaries, depend on `remak
 - Portable IPC tests: `cargo test --locked --features ipc,stdio,http,websocket,testkit --lib --test conformance`. `testkit::MemoryClient` runs the same bounded RPC framing on an in-memory duplex stream.
 - OS-specific socket ownership/permissions: `cargo test --locked --features ipc --test native_ipc`. Keep this required on unrestricted Linux CI. A sandbox denying AF_UNIX cannot validate it.
 - Native tray protocol: `cargo test --locked -p remakelive-native` and `bash scripts/test-native-bus.sh`. The latter starts an isolated Unix D-Bus session and tests registration, requests, host availability and watcher restarts. In environments denying AF_UNIX, use the explicit `--tcp` option for an ephemeral loopback-only test bus (requires compatible D-Bus confinement). Neither mode changes the production bus. Use a real KDE/GNOME session for final visual acceptance.
+
+For a native Vue frontend with Vite and Vize, see [the complete example](examples/vite-vue-vize/README.md).
