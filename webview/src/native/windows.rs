@@ -600,10 +600,16 @@ impl WebView {
             )?;
             this.tokens.push((1, token));
             let mut token = 0;
+            let popup = config.popup.clone();
             this.view.add_NewWindowRequested(
-                &NewWindowRequestedEventHandler::create(Box::new(|_, args| {
+                &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
                         args.SetHandled(true)?;
+                        if let Some(callback) = &popup {
+                            if let Ok(url) = read_string(|p| args.Uri(p)) {
+                                callback(url);
+                            }
+                        }
                     }
                     Ok(())
                 })),

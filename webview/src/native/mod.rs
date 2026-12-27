@@ -10,6 +10,7 @@ type Navigation = Rc<dyn Fn(&str) -> bool>;
 type Message = Rc<dyn Fn(http::Request<String>)>;
 type Download = Rc<dyn Fn(String, &mut PathBuf) -> bool>;
 type Load = Rc<dyn Fn(PageLoad, &str)>;
+type Popup = Rc<dyn Fn(String)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageLoad {
@@ -38,6 +39,7 @@ pub struct ViewConfig {
     pub(crate) bridge_token: String,
     pub(crate) message_admission: Navigation,
     pub(crate) page_load: Option<Load>,
+    pub(crate) popup: Option<Popup>,
     pub(crate) protocols: BTreeMap<String, Protocol>,
     pub(crate) devtools: bool,
     pub(crate) focused: bool,
@@ -57,6 +59,7 @@ impl ViewConfig {
             bridge_token: String::new(),
             message_admission: Rc::new(|_| false),
             page_load: None,
+            popup: None,
             protocols: BTreeMap::new(),
             devtools: false,
             focused: true,

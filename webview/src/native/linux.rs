@@ -387,6 +387,18 @@ impl WebView {
         let callback = config.clone();
         view.connect_decide_policy(move |_, decision, kind| {
             if matches!(kind, PolicyDecisionType::NewWindowAction) {
+                if let Some(callback) = &callback.popup {
+                    if let Some(url) = decision
+                        .clone()
+                        .downcast::<NavigationPolicyDecision>()
+                        .ok()
+                        .and_then(|n| n.navigation_action())
+                        .and_then(|a| a.request())
+                        .and_then(|r| r.uri())
+                    {
+                        callback(url.to_string());
+                    }
+                }
                 decision.ignore();
                 return true;
             }

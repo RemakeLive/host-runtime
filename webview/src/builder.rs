@@ -98,9 +98,12 @@ impl<'a> WebViewBuilder<'a> {
         self
     }
     pub fn with_new_window_req_handler(
-        self,
-        _: impl Fn(String, ()) -> NewWindowResponse + 'static,
+        mut self,
+        handler: impl Fn(String, ()) -> NewWindowResponse + 'static,
     ) -> Self {
+        self.config.popup = Some(Rc::new(move |url| {
+            let NewWindowResponse::Deny = handler(url, ());
+        }));
         self
     }
     pub fn with_download_started_handler(
@@ -171,6 +174,18 @@ pub fn request_bridge<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn popup_handler_is_preserved_while_creation_remains_denied() {
+        let received = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = received.clone();
+        let builder = WebViewBuilder::new().with_new_window_req_handler(move |url, _| {
+            seen.borrow_mut().push(url);
+            NewWindowResponse::Deny
+        });
+        builder.config.popup.unwrap()("https://example.test/".into());
+        assert_eq!(&*received.borrow(), &["https://example.test/"]);
+    }
+
     #[test]
     fn ipc_admission_follows_last_navigation_policy() {
         use std::cell::Cell;

@@ -265,8 +265,14 @@ define_class!(
                 .URL()
                 .and_then(|u| u.absoluteString())
                 .map(|u| u.to_string());
-            let allowed = action.targetFrame().is_some()
-                && url.is_some_and(|u| (self.ivars().config.navigation)(&u));
+            if action.targetFrame().is_none() {
+                if let (Some(callback), Some(url)) = (&self.ivars().config.popup, url.as_ref()) {
+                    callback(url.clone());
+                }
+                decision.call((WKNavigationActionPolicy::Cancel,));
+                return;
+            }
+            let allowed = url.is_some_and(|u| (self.ivars().config.navigation)(&u));
             decision.call((if allowed {
                 WKNavigationActionPolicy::Allow
             } else {
