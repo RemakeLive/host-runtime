@@ -301,10 +301,14 @@ impl WebView {
                 &config.bridge_script("window.webkit.messageHandlers.remakeHost.postMessage.bind(window.webkit.messageHandlers.remakeHost)"),
                 UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
         }
-        for script in &config.scripts {
+        for (script, owner_only) in &config.scripts {
             manager.add_script(&webkit2gtk::UserScript::new(
                 script,
-                UserContentInjectedFrames::TopFrame,
+                if *owner_only {
+                    UserContentInjectedFrames::TopFrame
+                } else {
+                    UserContentInjectedFrames::AllFrames
+                },
                 UserScriptInjectionTime::Start,
                 &[],
                 &[],

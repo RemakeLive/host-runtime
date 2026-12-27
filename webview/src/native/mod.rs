@@ -30,7 +30,7 @@ fn valid_target(uri: &str) -> bool {
 
 pub struct ViewConfig {
     pub(crate) url: String,
-    pub(crate) scripts: Vec<String>,
+    pub(crate) scripts: Vec<(String, bool)>,
     pub(crate) navigation: Navigation,
     pub(crate) message: Option<Message>,
     pub(crate) bridge_token: String,
@@ -70,7 +70,12 @@ impl ViewConfig {
         self
     }
     pub fn initialization_script(mut self, script: impl Into<String>) -> Self {
-        self.scripts.push(script.into());
+        self.scripts.push((script.into(), true));
+        self
+    }
+    /// Global lexical scripts run in every document/frame, never put privileged capabilities here.
+    pub fn global_initialization_script(mut self, script: impl Into<String>) -> Self {
+        self.scripts.push((script.into(), false));
         self
     }
     pub fn on_message(

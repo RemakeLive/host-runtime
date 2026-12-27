@@ -55,8 +55,28 @@ impl<'a> WebViewBuilder<'a> {
         self.config.autoplay = value;
         self
     }
-    pub fn with_initialization_script(mut self, script: impl Into<String>) -> Self {
-        self.config.scripts.push(script.into());
+    /// Compatibility semantics: WebView2's document-created script API
+    /// executes in every frame, unchanged, as the previous Windows API did.
+    /// GTK and AppKit inject in the top frame. Privileged callers should
+    /// explicitly use with_owner_initialization_script on every platform.
+    pub fn with_initialization_script(self, script: impl Into<String>) -> Self {
+        #[cfg(windows)]
+        {
+            self.with_global_initialization_script(script)
+        }
+        #[cfg(not(windows))]
+        {
+            self.with_owner_initialization_script(script)
+        }
+    }
+    pub fn with_owner_initialization_script(mut self, script: impl Into<String>) -> Self {
+        self.config.scripts.push((script.into(), true));
+        self
+    }
+    /// Platform-native global script semantics, including top-level lexical declarations.
+    /// Runs in all frames. For owner-only scripts use with_owner_initialization_script.
+    pub fn with_global_initialization_script(mut self, script: impl Into<String>) -> Self {
+        self.config.scripts.push((script.into(), false));
         self
     }
     pub fn with_navigation_handler(mut self, handler: impl Fn(String) -> bool + 'static) -> Self {

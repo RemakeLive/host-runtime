@@ -25,8 +25,18 @@ impl ApplicationHandler<u8> for App {
         self.first_id = self.first.as_ref().map(|w| w.id());
         self.second = Some(
             event_loop
-                .create_window(Window::default_attributes().with_title("Second"))
+                .create_window(
+                    Window::default_attributes()
+                        .with_title("Second")
+                        .with_inner_size(remakelive_webview::dpi::LogicalSize::new(480, 320))
+                        .with_visible(false),
+                )
                 .unwrap(),
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            self.second.as_ref().unwrap().inner_size(),
+            remakelive_webview::dpi::PhysicalSize::new(480, 320)
         );
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {

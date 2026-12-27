@@ -22,6 +22,8 @@ fn run(smoke: bool, dir: std::path::PathBuf) -> Result<(), Box<dyn std::error::E
     };
     let config = ViewConfig::new(url)
         .data_directory(dir)
+        .global_initialization_script("const HOST_CONFIG = { ready: true };")
+        .initialization_script("window.hostReady = HOST_CONFIG.ready;")
         .allow_navigation(move |u| u == url)
         .on_message(move |u| u == url, move |message| {
             if message.body() == "native-ready" {
@@ -34,7 +36,7 @@ fn run(smoke: bool, dir: std::path::PathBuf) -> Result<(), Box<dyn std::error::E
         .protocol("remake-demo", |_| http::Response::builder()
             .header("content-type","text/html; charset=utf-8")
             .header("content-security-policy","default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'")
-            .body(Cow::Borrowed(b"<!doctype html><meta charset=utf-8><title>Native host</title><h1>Native WebView</h1><button onclick='window.ipc.postMessage(\"native-ready\")'>Ping host</button><script>window.ipc.postMessage('native-ready')</script>" as &[u8])).unwrap())?;
+            .body(Cow::Borrowed(b"<!doctype html><meta charset=utf-8><title>Native host</title><h1>Native WebView</h1><button onclick='window.ipc.postMessage(\"native-ready\")'>Ping host</button><script>if(window.hostReady)window.ipc.postMessage('native-ready')</script>" as &[u8])).unwrap())?;
     let view = WebView::new(&window, config)?;
     window.run();
     drop(view);
