@@ -1657,8 +1657,15 @@ dependencies = [
 name = "remakelive-webview"
 version = "0.1.1"
 dependencies = [
+ "getrandom",
  "gtk",
+ "http",
+ "javascriptcore-rs",
  "raw-window-handle",
+ "soup3",
+ "webkit2gtk",
+ "webview2-com",
+ "windows",
  "wry",
 ]
 

@@ -7,8 +7,26 @@ rust-version = "1.100"
 description = "Native WebView embedding for RemakeLive Host"
 
 [dependencies]
-wry = "0.57.3"
-raw-window-handle = "0.6"
+wry = { version = "0.57.3", optional = true }
+http = "1"
+getrandom = { version = "0.4", optional = true }
+raw-window-handle = {version = "0.6", optional = true}
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18.2"
+webkit2gtk = { version = "2.0.2", features = ["v2_40"], optional = true }
+soup3 = { version = "0.5", optional = true }
+javascriptcore-rs = { version = "1.1.2", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = { version = "0.39.1", optional = true }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"], optional = true }
+
+[features]
+default = ["legacy-wry"]
+legacy-wry = ["dep:wry", "dep:raw-window-handle"]
+native = ["dep:getrandom", "dep:webkit2gtk", "dep:soup3", "dep:javascriptcore-rs", "dep:webview2-com", "dep:windows"]
+
+[[example]]
+name = "native_desktop"
+required-features = ["native"]
