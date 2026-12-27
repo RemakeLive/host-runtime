@@ -23,12 +23,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::{cell::RefCell, marker::PhantomData, sync::mpsc};
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoTaskMemPWSTR,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
-    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
+    ExecuteScriptCompletedHandler, Microsoft::Web::WebView2::Win32::*,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 
 struct Apartment;
@@ -371,16 +371,30 @@ impl WebView {
         if window.state.controller.borrow().is_some() {
             return Err("window already contains a view".into());
         }
+        // Empty UDF deliberately preserves the OS-selected profile path
+        // used by previous packaged clients. Explicit test profiles stay isolated.
         let dir = config
             .data_dir
             .as_ref()
-            .ok_or("Windows WebView requires an explicit data directory")?;
-        let dir = HSTRING::from(dir.as_os_str());
+            .map(|p| HSTRING::from(p.as_os_str()))
+            .unwrap_or_default();
+        let autoplay = config.autoplay;
         let (send, recv) = mpsc::channel();
         CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
             Box::new(move |handler| unsafe {
-                CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &dir, None, &handler)
-                    .map_err(Into::into)
+                let options = CoreWebView2EnvironmentOptions::default();
+                if autoplay {
+                    options.set_additional_browser_arguments(
+                        "--autoplay-policy=no-user-gesture-required".to_owned(),
+                    );
+                }
+                CreateCoreWebView2EnvironmentWithOptions(
+                    PCWSTR::null(),
+                    &dir,
+                    &ICoreWebView2EnvironmentOptions::from(options),
+                    &handler,
+                )
+                .map_err(Into::into)
             }),
             Box::new(move |result, env| {
                 let _ = send.send(result.and_then(|()| {
