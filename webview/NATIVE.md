@@ -18,3 +18,12 @@ Test the entire application, not merely the sample, before shipping: main window
 ## DevTools
 
 Linux WebKitGTK views with developer tools enabled support **F12** and **Ctrl+Shift+I** with the web content focused, including standalone windows and embedded GTK containers. Disabled views cannot be opened through the native shortcut or the programmatic open method. Windows and macOS retain platform-specific inspector behavior.
+
+
+## Release readiness and platform boundaries
+
+- Linux desktop events use GTK logical allocations; explicit bounds also use GTK logical units. The compatibility type names alone do not imply device-pixel conversion.
+- On macOS, WKWebView inspectability is opt-in and inspection is performed through Safari's Develop menu; there is no public native inspector-open API. The experimental custom data-directory option selects a nonpersistent store (not a persistent path). A custom download handler is rejected explicitly. Native behavior must be verified on an actual macOS runner before promising parity.
+- Windows custom protocol filters require a WebView2 runtime supporting ICoreWebView2_22. Update the Evergreen runtime if the interface is unavailable.
+- Application scheme names are restricted to the remake-/tiktools prefixes. No ambient local-file, FTP or arbitrary external schemes pass native admission.
+- Linux script-message ingress binds the captured initial document URL to the private top-frame capability and checks both it and the current URI. Never enable privileged initialization scripts on arbitrary remote documents or rely solely on same-origin paths as a trust boundary.

@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 struct WindowDelegateState {
     id: WindowId,
-    events: NativeEvents,
+    events: Option<NativeEvents>,
 }
 define_class!(
     #[unsafe(super(NSObject))]
@@ -32,38 +32,57 @@ define_class!(
         #[unsafe(method(windowShouldClose:))]
         fn windowShouldClose(&self, _: &NSWindow) -> bool {
             let s = self.ivars();
-            s.events
-                .borrow_mut()
-                .push_back((s.id, WindowEvent::CloseRequested));
-            false
+            if let Some(events) = &s.events {
+                events
+                    .borrow_mut()
+                    .push_back((s.id, WindowEvent::CloseRequested));
+                false
+            } else {
+                true
+            }
         }
         #[unsafe(method(windowDidBecomeKey:))]
         fn windowDidBecomeKey(&self, _: &NSNotification) {
             let s = self.ivars();
-            s.events
-                .borrow_mut()
-                .push_back((s.id, WindowEvent::Focused(true)))
+            if let Some(events) = &s.events {
+                events
+                    .borrow_mut()
+                    .push_back((s.id, WindowEvent::Focused(true)));
+            }
         }
         #[unsafe(method(windowDidResignKey:))]
         fn windowDidResignKey(&self, _: &NSNotification) {
             let s = self.ivars();
-            s.events
-                .borrow_mut()
-                .push_back((s.id, WindowEvent::Focused(false)))
+            if let Some(events) = &s.events {
+                events
+                    .borrow_mut()
+                    .push_back((s.id, WindowEvent::Focused(false)));
+            }
         }
         #[unsafe(method(windowWillClose:))]
         fn windowWillClose(&self, _: &NSNotification) {
             let s = self.ivars();
-            s.events
-                .borrow_mut()
-                .push_back((s.id, WindowEvent::Destroyed))
+            if let Some(events) = &s.events {
+                events
+                    .borrow_mut()
+                    .push_back((s.id, WindowEvent::Destroyed));
+            } else {
+                let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+                if app.isRunning() {
+                    app.stop(None);
+                    if let Some(event) = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+                        NSEventType::ApplicationDefined, NSPoint::new(0.,0.), NSEventModifierFlags::empty(), 0., 0, None, 0, 0, 0
+                    ) { app.postEvent_atStart(&event,false); }
+                }
+            }
         }
     }
 );
 pub struct DesktopWindow {
     id: WindowId,
     window: Retained<NSWindow>,
-    _delegate: Option<Retained<WindowDelegate>>,
+    content: Retained<NSView>,
+    _delegate: Retained<WindowDelegate>,
 }
 impl DesktopWindow {
     pub fn default_attributes() -> WindowAttributes {
@@ -133,15 +152,14 @@ impl DesktopWindow {
                 }
             }
         }
-        let delegate = events.map(|events| {
-            let d = mtm.alloc().set_ivars(WindowDelegateState { id, events });
-            let d: Retained<WindowDelegate> = unsafe { msg_send![super(d), init] };
-            window.setDelegate(Some(ProtocolObject::from_ref(&*d)));
-            d
-        });
+        let d = mtm.alloc().set_ivars(WindowDelegateState { id, events });
+        let delegate: Retained<WindowDelegate> = unsafe { msg_send![super(d), init] };
+        window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        let content = window.contentView().ok_or("window content unavailable")?;
         let this = Self {
             id,
             window,
+            content,
             _delegate: delegate,
         };
         this.set_visible(attrs.visible);
@@ -176,9 +194,6 @@ impl DesktopWindow {
     }
     pub fn close(&self) {
         self.window.performClose(None);
-        if self._delegate.is_none() {
-            NSApplication::sharedApplication(MainThreadMarker::new().unwrap()).stop(None);
-        }
     }
     pub fn run(&self) {
         self.show();
@@ -197,11 +212,7 @@ impl raw_window_handle::HasWindowHandle for DesktopWindow {
         &self,
     ) -> std::result::Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError>
     {
-        let view = self
-            .window
-            .contentView()
-            .ok_or(raw_window_handle::HandleError::Unavailable)?;
-        let ptr = std::ptr::NonNull::new(Retained::as_ptr(&view) as *mut std::ffi::c_void)
+        let ptr = std::ptr::NonNull::new(Retained::as_ptr(&self.content) as *mut std::ffi::c_void)
             .ok_or(raw_window_handle::HandleError::Unavailable)?;
         Ok(unsafe {
             raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::AppKit(
@@ -228,6 +239,19 @@ define_class!(
     #[ivars=DelegateState]
     struct ViewDelegate;
     unsafe impl NSObjectProtocol for ViewDelegate {}
+    unsafe impl WKUIDelegate for ViewDelegate {
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        unsafe fn webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler(
+            &self,
+            _: &WKWebView,
+            _: &WKSecurityOrigin,
+            _: &WKFrameInfo,
+            _: WKMediaCaptureType,
+            handler: &block2::DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            handler.call((WKPermissionDecision::Deny,));
+        }
+    }
     unsafe impl WKNavigationDelegate for ViewDelegate {
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         unsafe fn webView_decidePolicyForNavigationAction_decisionHandler(
@@ -387,6 +411,7 @@ impl ViewDelegate {
 }
 pub struct WebView {
     view: Retained<WKWebView>,
+    parent: Retained<NSView>,
     manager: Retained<WKUserContentController>,
     _delegate: Retained<ViewDelegate>,
 }
@@ -394,6 +419,9 @@ impl WebView {
     pub fn new(window: &DesktopWindow, mut config: ViewConfig) -> Result<Self> {
         let mtm = MainThreadMarker::new().ok_or("WKWebView main thread required")?;
         config.prepare()?;
+        if config.download.is_some() {
+            return Err("custom download handler is not supported on macOS yet".into());
+        }
         let config = Rc::new(config);
         let delegate = mtm.alloc().set_ivars(DelegateState {
             config: config.clone(),
@@ -440,20 +468,20 @@ impl WebView {
                     ),
                 );
             }
-            let bounds = window
-                .window
-                .contentView()
-                .ok_or("window content unavailable")?
-                .bounds();
+            let bounds = window.content.bounds();
             let view =
                 WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), bounds, &native);
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setInspectable(config.devtools);
             view.setAutoresizingMask(
                 NSAutoresizingMaskOptions::ViewWidthSizable
                     | NSAutoresizingMaskOptions::ViewHeightSizable,
             );
-            window.window.setContentView(Some(&view));
+            window.content.addSubview(&view);
+            if let Some(bounds) = config.bounds {
+                apply_bounds(&view, &window.content, bounds);
+            }
             if config.focused {
                 window.window.makeFirstResponder(Some(&view));
             }
@@ -462,6 +490,7 @@ impl WebView {
             view.loadRequest(&NSURLRequest::requestWithURL(&url));
             Ok(Self {
                 view,
+                parent: window.content.clone(),
                 manager,
                 _delegate: delegate,
             })
@@ -499,12 +528,34 @@ impl WebView {
         self.view.setHidden(!value);
         Ok(())
     }
-    pub fn set_bounds(&self, _: crate::Rect) -> Result<()> {
+    pub fn set_bounds(&self, bounds: crate::Rect) -> Result<()> {
+        if self.view.window().is_none() {
+            return Err("webview detached".into());
+        }
+        apply_bounds(&self.view, &self.parent, bounds);
         Ok(())
     }
     pub fn open_devtools(&self) {
-        unsafe { self.view.setInspectable(true) }
+        // WKWebView exposes inspectability, but no public API to open Web
+        // Inspector. Never override a disabled configuration here.
     }
+}
+fn apply_bounds(view: &WKWebView, parent: &NSView, bounds: crate::Rect) {
+    let area = parent.bounds();
+    let width = f64::from(bounds.size.width);
+    let height = f64::from(bounds.size.height);
+    let x = area.origin.x + f64::from(bounds.position.x);
+    let y = if parent.isFlipped() {
+        area.origin.y + f64::from(bounds.position.y)
+    } else {
+        area.origin.y + area.size.height - f64::from(bounds.position.y) - height
+    };
+    view.setAutoresizingMask(if parent.isFlipped() {
+        NSAutoresizingMaskOptions::ViewMaxYMargin
+    } else {
+        NSAutoresizingMaskOptions::ViewMinYMargin
+    });
+    view.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
 }
 impl Drop for WebView {
     fn drop(&mut self) {
@@ -512,6 +563,7 @@ impl Drop for WebView {
             self.manager
                 .removeScriptMessageHandlerForName(&NSString::from_str("remakeHost"));
             self.view.setNavigationDelegate(None);
+            self.view.setUIDelegate(None);
             self.view.stopLoading();
             self.view.removeFromSuperview();
         }

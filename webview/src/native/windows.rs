@@ -194,9 +194,16 @@ impl DesktopWindow {
         self.state.id
     }
     pub fn hwnd(&self) -> isize {
-        self.hwnd.0 as isize
+        if self.state.destroyed.get() {
+            0
+        } else {
+            self.hwnd.0 as isize
+        }
     }
     pub fn inner_size(&self) -> PhysicalSize<u32> {
+        if self.state.destroyed.get() {
+            return PhysicalSize::new(0, 0);
+        }
         unsafe {
             let mut r = RECT::default();
             let _ = GetClientRect(self.hwnd, &mut r);
@@ -204,31 +211,49 @@ impl DesktopWindow {
         }
     }
     pub fn set_visible(&self, value: bool) {
+        if self.state.destroyed.get() {
+            return;
+        }
         unsafe {
             let _ = ShowWindow(self.hwnd, if value { SW_SHOW } else { SW_HIDE });
         }
     }
     pub fn set_minimized(&self, value: bool) {
+        if self.state.destroyed.get() {
+            return;
+        }
         unsafe {
             let _ = ShowWindow(self.hwnd, if value { SW_MINIMIZE } else { SW_RESTORE });
         }
     }
     pub fn focus_window(&self) {
+        if self.state.destroyed.get() {
+            return;
+        }
         unsafe {
             let _ = SetForegroundWindow(self.hwnd);
         }
     }
     pub fn show(&self) {
+        if self.state.destroyed.get() {
+            return;
+        }
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
         }
     }
     pub fn close(&self) {
+        if self.state.destroyed.get() {
+            return;
+        }
         unsafe {
             let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
     }
     pub fn run(&self) {
+        if self.state.destroyed.get() {
+            return;
+        }
         self.show();
         unsafe {
             let mut msg = MSG::default();
@@ -284,19 +309,31 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                             .push_back((state.id, WindowEvent::Destroyed));
                     }
                 }
-                WM_SETFOCUS | WM_KILLFOCUS => {
+                WM_ACTIVATE => {
                     if let Some(events) = &state.events {
-                        events
-                            .borrow_mut()
-                            .push_back((state.id, WindowEvent::Focused(msg == WM_SETFOCUS)));
+                        events.borrow_mut().push_back((
+                            state.id,
+                            WindowEvent::Focused((wp.0 & 0xffff) != WA_INACTIVE as usize),
+                        ));
                     }
                 }
                 WM_GETMINMAXINFO => {
                     if let Some(min) = state.minimum {
                         let p = lp.0 as *mut MINMAXINFO;
                         if !p.is_null() {
-                            (*p).ptMinTrackSize.x = min.width as i32;
-                            (*p).ptMinTrackSize.y = min.height as i32;
+                            let mut rect = RECT {
+                                left: 0,
+                                top: 0,
+                                right: min.width.min(i32::MAX as u32) as i32,
+                                bottom: min.height.min(i32::MAX as u32) as i32,
+                            };
+                            let style = WINDOW_STYLE(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32);
+                            let exstyle =
+                                WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+                            if AdjustWindowRectEx(&mut rect, style, false, exstyle).is_ok() {
+                                (*p).ptMinTrackSize.x = rect.right.saturating_sub(rect.left);
+                                (*p).ptMinTrackSize.y = rect.bottom.saturating_sub(rect.top);
+                            }
                         }
                     }
                 }
@@ -323,6 +360,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         ));
                     }
                 }
+                WM_MOVE | WM_MOVING => {
+                    let controller = state.controller.try_borrow().ok().and_then(|c| c.clone());
+                    if let Some(c) = controller {
+                        let _ = c.NotifyParentWindowPositionChanged();
+                    }
+                }
                 WM_SIZE => {
                     if let Some(events) = &state.events {
                         let mut r = RECT::default();
@@ -338,12 +381,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     }
 
                     if !state.explicit_bounds.get() {
-                        if let Ok(c) = state.controller.try_borrow() {
-                            if let Some(c) = c.as_ref() {
-                                let mut rect = RECT::default();
-                                if GetClientRect(hwnd, &mut rect).is_ok() {
-                                    let _ = c.SetBounds(rect);
-                                }
+                        let controller = state.controller.try_borrow().ok().and_then(|c| c.clone());
+                        if let Some(c) = controller {
+                            let mut rect = RECT::default();
+                            if GetClientRect(hwnd, &mut rect).is_ok() {
+                                let _ = c.SetBounds(rect);
                             }
                         }
                     }
@@ -368,10 +410,14 @@ pub struct WebView {
     view: ICoreWebView2,
     window: std::rc::Weak<WindowState>,
     tokens: Vec<(u8, i64)>,
+    devtools: bool,
     _apartment: Rc<Apartment>,
 }
 impl WebView {
     pub fn new(window: &DesktopWindow, mut config: ViewConfig) -> Result<Self> {
+        if window.state.destroyed.get() {
+            return Err("window already destroyed".into());
+        }
         // Windows uses reserved .app HTTP origins, matching the application's
         // packaged URL translation. Never intercept arbitrary web origins.
         for scheme in config.protocols.keys() {
@@ -455,6 +501,7 @@ impl WebView {
             view,
             window: Rc::downgrade(&window.state),
             tokens: vec![],
+            devtools: config.devtools,
             _apartment: window.apartment.clone(),
         };
         let config = Rc::new(config);
@@ -736,6 +783,11 @@ impl WebView {
             this.view.Navigate(&HSTRING::from(config.url.as_str()))?;
         }
         *window.state.controller.borrow_mut() = Some(this.controller.clone());
+        if config.focused
+            && unsafe { IsWindowVisible(hwnd).as_bool() && GetForegroundWindow() == hwnd }
+        {
+            let _ = this.focus();
+        }
         Ok(this)
     }
     fn init(&self, script: &str) -> Result<()> {
@@ -797,7 +849,9 @@ impl WebView {
         Ok(())
     }
     pub fn open_devtools(&self) {
-        let _ = unsafe { self.view.OpenDevToolsWindow() };
+        if self.devtools {
+            let _ = unsafe { self.view.OpenDevToolsWindow() };
+        }
     }
 }
 impl Drop for WebView {

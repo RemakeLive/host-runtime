@@ -130,11 +130,18 @@ impl ViewConfig {
         }
         Ok(())
     }
+    #[cfg(not(target_os = "linux"))]
     fn bridge_script(&self, native: &str) -> String {
         format!(
             "if(window.top===window){{(()=>{{const send={native};const key='{}';Object.defineProperty(window,'ipc',{{value:Object.freeze({{postMessage:s=>send(key+String(s))}})}});}})();}}",
             self.bridge_token
         )
+    }
+    #[cfg(target_os = "linux")]
+    fn linux_bridge_script(&self) -> String {
+        // The document URL must be captured before page code can replace
+        // location-dependent operations. The token binds the URL and payload.
+        format!("if(window.top===window){{(()=>{{const send=window.webkit.messageHandlers.remakeHost.postMessage.bind(window.webkit.messageHandlers.remakeHost);const prefix='{}'+location.href+'\\n';const stringify=String;Object.defineProperty(window,'ipc',{{value:Object.freeze({{postMessage:s=>send(prefix+stringify(s))}})}});}})();}}", self.bridge_token)
     }
     fn check(&self) -> Result<()> {
         if self.invalid || !(self.navigation)(&self.url) {
@@ -178,6 +185,38 @@ pub(crate) fn deliver_message(config: &ViewConfig, source: &str, message: String
     }
 }
 
+#[cfg(target_os = "linux")]
+fn deliver_linux_message(config: &ViewConfig, current: &str, raw: String) {
+    let Some((document, payload)) = raw
+        .strip_prefix(&config.bridge_token)
+        .and_then(|s| s.split_once('\n'))
+    else {
+        return;
+    };
+    // WebKit's current URI can already be the next provisional navigation.
+    // Reject messages from a document that was never authorized, even when
+    // the engine now reports a trusted URL. Same-origin history updates
+    // remain legal if both URLs pass the caller's policy.
+    let origin = |uri: &str| {
+        let u = uri
+            .split_once('#')
+            .map_or(uri, |(head, _)| head)
+            .parse::<http::Uri>()
+            .ok()?;
+        Some((
+            u.scheme_str()?.to_owned(),
+            u.authority()?.as_str().to_owned(),
+        ))
+    };
+    if origin(document).is_none()
+        || origin(document) != origin(current)
+        || !(config.navigation)(document)
+        || !(config.message_admission)(document)
+    {
+        return;
+    }
+    deliver_message(config, current, format!("{}{payload}", config.bridge_token));
+}
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -242,6 +281,31 @@ mod tests {
             &c,
             "https://example.test/",
             format!("{}hello", c.bridge_token),
+        );
+        assert_eq!(seen.get(), 1);
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_message_cannot_be_reattributed_after_navigation() {
+        let seen = Rc::new(std::cell::Cell::new(0));
+        let counter = seen.clone();
+        let mut c = ViewConfig::new("https://trusted.test/")
+            .allow_navigation(|_| true)
+            .on_message(
+                |uri| uri.starts_with("https://trusted.test/"),
+                move |_| counter.set(counter.get() + 1),
+            );
+        c.prepare().unwrap();
+        let current = "https://trusted.test/";
+        deliver_linux_message(
+            &c,
+            current,
+            format!("{}https://untrusted.test/\nforged", c.bridge_token),
+        );
+        deliver_linux_message(
+            &c,
+            current,
+            format!("{}https://trusted.test/\nvalid", c.bridge_token),
         );
         assert_eq!(seen.get(), 1);
     }

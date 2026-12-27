@@ -44,6 +44,8 @@ pub struct DesktopWindow {
     id: WindowId,
     window: gtk::Window,
     content: gtk::Box,
+    direct_loop: Option<glib::MainLoop>,
+    closed: Rc<std::cell::Cell<bool>>,
 }
 impl DesktopWindow {
     pub fn new(title: &str, width: i32, height: i32) -> Result<Self> {
@@ -58,14 +60,22 @@ impl DesktopWindow {
         window.set_default_size(width.max(1), height.max(1));
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         window.add(&content);
-        window.connect_delete_event(|_, _| {
-            gtk::main_quit();
+        let direct_loop = glib::MainLoop::new(None, false);
+        let closed = Rc::new(std::cell::Cell::new(false));
+        let loop_ = direct_loop.clone();
+        let flag = closed.clone();
+        window.connect_delete_event(move |window, _| {
+            flag.set(true);
+            window.hide();
+            loop_.quit();
             glib::Propagation::Stop
         });
         Ok(Self {
             id: WindowId::from(NEXT_ID.fetch_add(1, Ordering::Relaxed)),
             window,
             content,
+            direct_loop: Some(direct_loop),
+            closed,
         })
     }
     pub fn default_attributes() -> WindowAttributes {
@@ -79,6 +89,8 @@ impl DesktopWindow {
             id: WindowId::from(NEXT_ID.fetch_add(1, Ordering::Relaxed)),
             window: gtk::Window::new(gtk::WindowType::Toplevel),
             content: gtk::Box::new(gtk::Orientation::Vertical, 0),
+            direct_loop: None,
+            closed: Rc::new(std::cell::Cell::new(false)),
         };
         this.window.add(&this.content);
         this.content.show();
@@ -190,11 +202,22 @@ impl DesktopWindow {
         self.window.show_all();
     }
     pub fn run(&self) {
+        if self.closed.get() {
+            return;
+        }
         self.show();
-        gtk::main();
+        if let Some(loop_) = &self.direct_loop {
+            loop_.run();
+        }
     }
     pub fn close(&self) {
-        self.window.close();
+        if let Some(loop_) = &self.direct_loop {
+            self.closed.set(true);
+            self.window.hide();
+            loop_.quit();
+        } else {
+            self.window.close();
+        }
     }
 }
 #[allow(unsafe_code)]
@@ -339,10 +362,14 @@ impl WebView {
         }
         if config.message.is_some() {
             // Expose bridge only to the top frame. The origin and caller's
-            // per-document capability still gate delivery on the Rust side.
+            // per-view capability plus captured document URL still gate delivery on the Rust side.
             manager.add_script(&webkit2gtk::UserScript::new(
-                &config.bridge_script("window.webkit.messageHandlers.remakeHost.postMessage.bind(window.webkit.messageHandlers.remakeHost)"),
-                UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
+                &config.linux_bridge_script(),
+                UserContentInjectedFrames::TopFrame,
+                UserScriptInjectionTime::Start,
+                &[],
+                &[],
+            ));
         }
         for (script, owner_only) in &config.scripts {
             manager.add_script(&webkit2gtk::UserScript::new(
@@ -450,7 +477,7 @@ impl WebView {
                         return;
                     }
                     let message = value.to_str().to_string();
-                    deliver_message(&config, source.as_str(), message);
+                    deliver_linux_message(&config, source.as_str(), message);
                 });
             if !manager.register_script_message_handler("remakeHost") {
                 manager.disconnect(id);

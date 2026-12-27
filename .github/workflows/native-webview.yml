@@ -52,3 +52,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: cargo check --locked -p remakelive-webview --all-targets
       - run: cargo test --locked -p remakelive-webview --lib
+      - run: cargo clippy --locked -p remakelive-webview --all-targets -- -D warnings
+      - name: Native AppKit and WebKit smoke
+        timeout-minutes: 3
+        run: cargo run --locked -p remakelive-webview --example native_desktop -- --smoke
+      - name: Native AppKit event loop
+        timeout-minutes: 2
+        run: cargo run --locked -p remakelive-webview --example native_event_loop

@@ -42,7 +42,7 @@ impl ApplicationHandler<u8> for App {
         std::thread::spawn(move || {
             // Keep the user-event queue busy while a native close is pending.
             proxy.send_event(7).unwrap();
-            for _ in 0..4096 {
+            for _ in 0..20_000 {
                 if proxy.send_event(8).is_err() {
                     break;
                 }
