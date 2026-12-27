@@ -430,23 +430,13 @@ impl WebView {
                     ),
                 );
             }
-            for script in &config.scripts {
+            for (script, owner_only) in &config.scripts {
                 manager.addUserScript(
                     &WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
                         WKUserScript::alloc(mtm),
                         &NSString::from_str(script),
                         WKUserScriptInjectionTime::AtDocumentStart,
-                        true,
-                    ),
-                );
-            }
-            for script in &config.global_scripts {
-                manager.addUserScript(
-                    &WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
-                        WKUserScript::alloc(mtm),
-                        &NSString::from_str(script),
-                        WKUserScriptInjectionTime::AtDocumentStart,
-                        false,
+                        *owner_only,
                     ),
                 );
             }

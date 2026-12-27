@@ -23,7 +23,7 @@ fn run(smoke: bool, dir: std::path::PathBuf) -> Result<(), Box<dyn std::error::E
     let config = ViewConfig::new(url)
         .data_directory(dir)
         .global_initialization_script("const HOST_CONFIG = { ready: true };")
-        .global_initialization_script("window.hostReady = HOST_CONFIG.ready;")
+        .initialization_script("window.hostReady = HOST_CONFIG.ready;")
         .allow_navigation(move |u| u == url)
         .on_message(move |u| u == url, move |message| {
             if message.body() == "native-ready" {

@@ -70,13 +70,13 @@ impl<'a> WebViewBuilder<'a> {
         }
     }
     pub fn with_owner_initialization_script(mut self, script: impl Into<String>) -> Self {
-        self.config.scripts.push(script.into());
+        self.config.scripts.push((script.into(), true));
         self
     }
     /// Platform-native global script semantics, including top-level lexical declarations.
     /// Runs in all frames. For owner-only scripts use with_owner_initialization_script.
     pub fn with_global_initialization_script(mut self, script: impl Into<String>) -> Self {
-        self.config.global_scripts.push(script.into());
+        self.config.scripts.push((script.into(), false));
         self
     }
     pub fn with_navigation_handler(mut self, handler: impl Fn(String) -> bool + 'static) -> Self {

@@ -719,11 +719,12 @@ impl WebView {
                 )?;
                 this.tokens.push((6, token));
             }
-            for script in &config.scripts {
-                this.init(&format!("if(window.top===window){{{}\n}}", script))?;
-            }
-            for script in &config.global_scripts {
-                this.init(script)?;
+            for (script, owner_only) in &config.scripts {
+                if *owner_only {
+                    this.init(&format!("if(window.top===window){{{}\n}}", script))?;
+                } else {
+                    this.init(script)?;
+                }
             }
             let mut rect = RECT::default();
             GetClientRect(hwnd, &mut rect)?;
