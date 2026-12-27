@@ -310,6 +310,15 @@ impl WebView {
                 &[],
             ));
         }
+        for script in &config.global_scripts {
+            manager.add_script(&webkit2gtk::UserScript::new(
+                script,
+                UserContentInjectedFrames::AllFrames,
+                UserScriptInjectionTime::Start,
+                &[],
+                &[],
+            ));
+        }
         let callback = config.clone();
         view.connect_decide_policy(move |_, decision, kind| {
             if matches!(kind, PolicyDecisionType::NewWindowAction) {

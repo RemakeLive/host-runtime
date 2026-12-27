@@ -108,19 +108,32 @@ impl DesktopWindow {
             if RegisterClassW(&wc) == 0 {
                 return Err(::windows::core::Error::from_thread().into());
             }
+            let style = if attrs.resizable {
+                WS_OVERLAPPEDWINDOW
+            } else {
+                WS_OVERLAPPEDWINDOW & !WS_THICKFRAME & !WS_MAXIMIZEBOX
+            };
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: attrs.size.width.min(i32::MAX as u32) as i32,
+                bottom: attrs.size.height.min(i32::MAX as u32) as i32,
+            };
+            if let Err(error) =
+                AdjustWindowRectEx(&mut rect, style, false, WINDOW_EX_STYLE::default())
+            {
+                let _ = UnregisterClassW(&class, Some(instance));
+                return Err(error.into());
+            }
             let hwnd = match CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 &class,
                 &title,
-                if attrs.resizable {
-                    WS_OVERLAPPEDWINDOW
-                } else {
-                    WS_OVERLAPPEDWINDOW & !WS_THICKFRAME & !WS_MAXIMIZEBOX
-                },
+                style,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
-                attrs.size.width.min(i32::MAX as u32) as i32,
-                attrs.size.height.min(i32::MAX as u32) as i32,
+                rect.right.saturating_sub(rect.left),
+                rect.bottom.saturating_sub(rect.top),
                 None,
                 None,
                 Some(instance),
@@ -707,7 +720,10 @@ impl WebView {
                 this.tokens.push((6, token));
             }
             for script in &config.scripts {
-                this.init(&format!("if(window.top===window){{{script}\n}}"))?;
+                this.init(&format!("if(window.top===window){{{}\n}}", script))?;
+            }
+            for script in &config.global_scripts {
+                this.init(script)?;
             }
             let mut rect = RECT::default();
             GetClientRect(hwnd, &mut rect)?;

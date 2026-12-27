@@ -187,8 +187,9 @@ impl DesktopWindow {
 }
 impl Drop for DesktopWindow {
     fn drop(&mut self) {
+        // The delegate is retained by self; windowWillClose delivers Destroyed.
+        self.window.close();
         self.window.setDelegate(None);
-        self.window.close()
     }
 }
 impl raw_window_handle::HasWindowHandle for DesktopWindow {
@@ -436,6 +437,16 @@ impl WebView {
                         &NSString::from_str(script),
                         WKUserScriptInjectionTime::AtDocumentStart,
                         true,
+                    ),
+                );
+            }
+            for script in &config.global_scripts {
+                manager.addUserScript(
+                    &WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                        WKUserScript::alloc(mtm),
+                        &NSString::from_str(script),
+                        WKUserScriptInjectionTime::AtDocumentStart,
+                        false,
                     ),
                 );
             }
