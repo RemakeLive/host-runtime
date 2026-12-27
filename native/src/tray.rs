@@ -4,7 +4,6 @@ use gio::prelude::*;
 use glib::variant::ObjectPath;
 use glib::{Variant, VariantTy};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -255,6 +254,63 @@ fn menu_method(
     }
 }
 
+#[derive(Default)]
+struct WatchState {
+    owner: Option<String>,
+    epoch: u64,
+    registered: bool,
+    host: bool,
+    probing: bool,
+}
+impl WatchState {
+    fn reset(&mut self, owner: Option<String>) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.owner = owner;
+        self.registered = false;
+        self.host = false;
+        self.probing = false;
+    }
+}
+fn probe_host(
+    conn: &gio::DBusConnection,
+    state: &Arc<Mutex<WatchState>>,
+    cancel: &gio::Cancellable,
+) {
+    let (owner, epoch) = {
+        let mut s = state.lock().expect("watcher state");
+        if s.probing || !s.registered {
+            return;
+        }
+        let Some(owner) = s.owner.clone() else { return };
+        s.probing = true;
+        (owner, s.epoch)
+    };
+    let state = state.clone();
+    conn.call(
+        Some(&owner),
+        "/StatusNotifierWatcher",
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        Some(&(WATCHER, "IsStatusNotifierHostRegistered").to_variant()),
+        Some(VariantTy::new("(v)").expect("static reply type")),
+        gio::DBusCallFlags::NONE,
+        2000,
+        Some(cancel),
+        move |result| {
+            let mut s = state.lock().expect("watcher state");
+            if s.epoch != epoch {
+                return;
+            }
+            s.probing = false;
+            s.host = result
+                .ok()
+                .and_then(|v| v.get::<(Variant,)>())
+                .and_then(|v| v.0.get::<bool>())
+                .unwrap_or(false);
+        },
+    );
+}
+
 /// Owns registered objects and watches the session's tray service. Must be created
 /// and dropped on the GLib context that owns the host UI. No native tray is usable
 /// until the watcher acknowledges registration; keep the normal window accessible.
@@ -263,8 +319,8 @@ pub struct Tray {
     item: Option<gio::RegistrationId>,
     menu: Option<gio::RegistrationId>,
     watcher: Option<Box<dyn FnOnce()>>,
-    ready: Arc<AtomicBool>,
-    owner: Arc<Mutex<Option<String>>>,
+    state: Arc<Mutex<WatchState>>,
+    probe: Option<glib::SourceId>,
     cancel: gio::Cancellable,
 }
 impl Tray {
@@ -284,16 +340,15 @@ impl Tray {
         let model = Arc::new(Model::new(config)?);
         let emit = Arc::new(emit);
         let node = gio::DBusNodeInfo::for_xml(XML)?;
-        let ready = Arc::new(AtomicBool::new(false));
-        let owner = Arc::new(Mutex::new(None));
+        let state = Arc::new(Mutex::new(WatchState::default()));
         let cancel = gio::Cancellable::new();
         let mut tray = Self {
             connection,
             item: None,
             menu: None,
             watcher: None,
-            ready,
-            owner,
+            state,
+            probe: None,
             cancel,
         };
         let item_model = model.clone();
@@ -343,64 +398,72 @@ impl Tray {
                 |_, _, _, _, _, _| false,
             )?,
         );
-        let ready = tray.ready.clone();
-        let owner = tray.owner.clone();
+        let state = tray.state.clone();
         let cancel = tray.cancel.clone();
-        let lost_ready = ready.clone();
-        let lost_owner = owner.clone();
+        let lost = state.clone();
         let watcher = gio::bus_watch_name_on_connection(
             &tray.connection,
             WATCHER,
             gio::BusNameWatcherFlags::NONE,
             move |conn, _, unique| {
-                {
-                    let mut current = owner.lock().expect("watcher owner");
-                    ready.store(false, Ordering::Release);
-                    *current = Some(unique.into());
-                }
-                let ready = ready.clone();
-                let owner = owner.clone();
-                let expected_owner = unique.to_owned();
-                let params = (ITEM_PATH,).to_variant();
+                let epoch = {
+                    let mut s = state.lock().expect("watcher state");
+                    s.reset(Some(unique.into()));
+                    s.epoch
+                };
+                let state = state.clone();
+                let conn_reply = conn.clone();
+                let cancel_reply = cancel.clone();
                 conn.call(
                     Some(unique),
                     "/StatusNotifierWatcher",
                     WATCHER,
                     "RegisterStatusNotifierItem",
-                    Some(&params),
+                    Some(&(ITEM_PATH,).to_variant()),
                     Some(VariantTy::UNIT),
                     gio::DBusCallFlags::NONE,
                     2000,
                     Some(&cancel),
                     move |result| {
-                        if owner.lock().expect("watcher owner").as_deref()
-                            == Some(expected_owner.as_str())
                         {
-                            ready.store(result.is_ok(), Ordering::Release);
+                            let mut s = state.lock().expect("watcher state");
+                            if s.epoch != epoch {
+                                return;
+                            }
+                            s.registered = result.is_ok();
                         }
+                        probe_host(&conn_reply, &state, &cancel_reply);
                     },
                 );
             },
-            move |_, _| {
-                let mut current = lost_owner.lock().expect("watcher owner");
-                *current = None;
-                lost_ready.store(false, Ordering::Release);
-            },
+            move |_, _| lost.lock().expect("watcher state").reset(None),
         );
         tray.watcher = Some(Box::new(move || gio::bus_unwatch_name(watcher)));
+        // Some watchers do not emit a host-unregistered signal. Refresh the
+        // property periodically so a disappearing panel cannot strand the window.
+        let conn = tray.connection.clone();
+        let state = tray.state.clone();
+        let cancel = tray.cancel.clone();
+        tray.probe = Some(glib::timeout_add_local(
+            std::time::Duration::from_secs(1),
+            move || {
+                probe_host(&conn, &state, &cancel);
+                glib::ControlFlow::Continue
+            },
+        ));
         Ok(tray)
     }
     pub fn is_available(&self) -> bool {
-        self.ready.load(Ordering::Acquire) && !self.connection.is_closed()
+        let state = self.state.lock().expect("watcher state");
+        state.registered && state.host && !self.connection.is_closed()
     }
 }
 impl Drop for Tray {
     fn drop(&mut self) {
         self.cancel.cancel();
-        {
-            let mut current = self.owner.lock().expect("watcher owner");
-            *current = None;
-            self.ready.store(false, Ordering::Release);
+        self.state.lock().expect("watcher state").reset(None);
+        if let Some(source) = self.probe.take() {
+            source.remove();
         }
         if let Some(w) = self.watcher.take() {
             w();

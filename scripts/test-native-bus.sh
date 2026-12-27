@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Dedicated loopback-only synthetic D-Bus for sandboxes denying AF_UNIX.
+# Default to an isolated native Unix bus; explicit TCP mode for sandboxes denying AF_UNIX.
 # Anonymous auth is intentionally allowed ONLY inside this disposable fixture.
 # No system/session bus, credentials, application data or external listener.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ "${1:-}" != "--tcp" ]]; then
+    exec dbus-run-session -- bash -c 'export REMAKELIVE_TEST_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"; cargo test --locked -p remakelive-native --features bus-tests --test tray_bus'
+fi
 dir=$(mktemp -d)
 pid=''
 trap '[[ -z "$pid" ]] || kill "$pid" 2>/dev/null || true; rm -rf -- "$dir"' EXIT

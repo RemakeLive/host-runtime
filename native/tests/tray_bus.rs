@@ -4,11 +4,14 @@ use gio::prelude::*;
 use glib::{Variant, VariantTy};
 use remakelive_native::tray::{MenuItem, Tray, TrayConfig, TrayEvent};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
-const WATCH_XML: &str = r#"<node><interface name="org.kde.StatusNotifierWatcher"><method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method></interface></node>"#;
+const WATCH_XML: &str = r#"<node><interface name="org.kde.StatusNotifierWatcher"><method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method><property name="IsStatusNotifierHostRegistered" type="b" access="read"/></interface></node>"#;
 fn connect(address: &str) -> gio::DBusConnection {
     gio::DBusConnection::for_address_sync(
         address,
@@ -59,7 +62,9 @@ fn absent_restarted_watcher_and_real_menu_calls() {
     .unwrap();
     assert!(!tray.is_available());
     let registrations = Arc::new(Mutex::new(vec![]));
+    let host = Arc::new(AtomicBool::new(false));
     let make_watcher = || {
+        let host = host.clone();
         let watcher = connect(&address);
         let record = registrations.clone();
         let node = gio::DBusNodeInfo::for_xml(WATCH_XML).unwrap();
@@ -76,7 +81,7 @@ fn absent_restarted_watcher_and_real_menu_calls() {
                     record.lock().unwrap().push(sender.to_owned());
                     reply.return_value(None);
                 },
-                |_, _, _, _, _| false.to_variant(),
+                move |_, _, _, _, _| host.load(Ordering::Acquire).to_variant(),
                 |_, _, _, _, _, _| false,
             )
             .unwrap();
@@ -97,8 +102,14 @@ fn absent_restarted_watcher_and_real_menu_calls() {
         (watcher, reg)
     };
     let (watcher, reg) = make_watcher();
+    pump_until(|| registrations.lock().unwrap().len() == 1);
+    assert!(!tray.is_available());
+    host.store(true, Ordering::Release);
     pump_until(|| tray.is_available());
-    assert_eq!(registrations.lock().unwrap().len(), 1);
+    host.store(false, Ordering::Release);
+    pump_until(|| !tray.is_available());
+    host.store(true, Ordering::Release);
+    pump_until(|| tray.is_available());
     let dest = client.unique_name().unwrap().to_string();
     let delivered = Arc::new(AtomicReply::default());
     let response = delivered.clone();
