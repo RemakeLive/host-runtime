@@ -24,6 +24,7 @@ jobs:
           dbus-run-session -- bash -euc '
             printf %s synthetic-test-unlock | gnome-keyring-daemon --unlock --components=secrets
             cargo test --locked -p remakelive-keyring --test native_store synthetic_roundtrip -- --ignored --exact
+            cargo run --locked --manifest-path keyring/compat/Cargo.toml
           '
       - name: Missing native service fails closed
         run: |
@@ -38,6 +39,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: cargo test --locked -p remakelive-keyring && cargo clippy --locked -p remakelive-keyring --all-targets -- -D warnings
       - run: cargo test --locked -p remakelive-keyring --test native_store synthetic_roundtrip -- --ignored --exact
+      - run: cargo run --locked --manifest-path keyring/compat/Cargo.toml
   macos:
     if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
@@ -46,3 +48,4 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: cargo test --locked -p remakelive-keyring && cargo clippy --locked -p remakelive-keyring --all-targets -- -D warnings
       - run: cargo test --locked -p remakelive-keyring --test native_store synthetic_roundtrip -- --ignored --exact
+      - run: cargo run --locked --manifest-path keyring/compat/Cargo.toml
