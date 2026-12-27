@@ -1,5 +1,5 @@
 name: Host
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -14,3 +14,25 @@ jobs:
       - run: cargo fmt --check && cargo test --locked --features ipc,stdio,http,websocket,testkit
       - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
       - run: cargo check --locked --all-features --all-targets
+      - run: cargo test --locked -p remakelive-native
+      - run: bash scripts/test-native-bus.sh
+
+  native-tray:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: cargo test --locked -p remakelive-native
+      - run: cargo clippy --locked -p remakelive-native --all-targets -- -D warnings
+
+  # Optional compatibility check; never consumes a runner on ordinary PRs.
+  native-tray-macos:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: cargo test --locked -p remakelive-native
+      - run: cargo clippy --locked -p remakelive-native --all-targets -- -D warnings

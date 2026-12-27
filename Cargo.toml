@@ -38,6 +38,6 @@ name = "desktop"
 required-features = ["webview"]
 
 [workspace]
-members = ["webview"]
+members = ["webview", "native"]
 default-members = ["."]
 resolver = "2"

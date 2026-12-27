@@ -51,7 +51,13 @@ impl CappedLine {
             let chunk = reader.fill_buf().await?;
             if chunk.is_empty() {
                 self.finished = true;
-                return Ok((!self.too_large && !self.bytes.is_empty()).then_some(LineOutcome::Ok));
+                return Ok(if self.too_large {
+                    Some(LineOutcome::TooLarge)
+                } else if !self.bytes.is_empty() {
+                    Some(LineOutcome::Ok)
+                } else {
+                    None
+                });
             }
 
             let end = chunk.iter().position(|byte| *byte == b'\n');
