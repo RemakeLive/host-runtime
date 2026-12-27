@@ -155,7 +155,7 @@ pub(crate) fn deliver_message(config: &ViewConfig, source: &str, message: String
         return;
     };
     if config.bridge_token.is_empty()
-        || message.len() > 8 * 1024 * 1024
+        || message.len() > 8 * 1024 * 1024 + 64 * 1024 + 128
         || !(config.navigation)(source)
         || !(config.message_admission)(source)
     {
@@ -173,10 +173,14 @@ pub(crate) fn deliver_message(config: &ViewConfig, source: &str, message: String
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "linux")]
 pub use linux::{DesktopWindow, WebView};
+#[cfg(target_os = "macos")]
+pub use macos::{DesktopWindow, WebView};
 #[cfg(target_os = "windows")]
 pub use windows::{DesktopWindow, WebView};
 
@@ -210,7 +214,11 @@ mod tests {
         deliver_message(
             &c,
             "https://example.test/",
-            format!("{}{}", c.bridge_token, "x".repeat(8 * 1024 * 1024 + 1)),
+            format!(
+                "{}{}",
+                c.bridge_token,
+                "x".repeat(8 * 1024 * 1024 + 64 * 1024 + 128 + 1)
+            ),
         );
         deliver_message(&c, "https://example.test/", "untrusted frame".into());
         deliver_message(

@@ -35,3 +35,12 @@ jobs:
       - if: runner.os == 'Windows'
         timeout-minutes: 2
         run: cargo run --locked -p remakelive-webview --example native_event_loop
+
+  native-webview-macos:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: cargo check --locked -p remakelive-webview --all-targets
+      - run: cargo test --locked -p remakelive-webview --lib

@@ -1,6 +1,6 @@
 # Native desktop host
 
-The window/event-loop and WebView wrapper are first-party: GTK 3 + WebKitGTK 4.1 on Linux, Win32 + WebView2 COM on Windows. There is no Winit or Wry fallback. The browser engines remain OS components. The desktop runtime officially targets Linux and Windows; headless host and tray adapters retain their own platform support.
+The window/event-loop and WebView wrapper are first-party: GTK 3 + WebKitGTK 4.1 on Linux, Win32 + WebView2 COM on Windows. There is no Winit or Wry fallback. The browser engines remain OS components. Linux and Windows are required CI targets. AppKit/WKWebView on macOS is a foundation checked only by a manually dispatched macOS 26 job; native parity is not yet certified.
 
 ```sh
 cargo run --locked -p remakelive-webview --example native_desktop -- --smoke

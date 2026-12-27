@@ -23,3 +23,12 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_
 
 [[example]]
 name = "native_desktop"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features=false, features = ["std","NSRunLoop", "NSURL", "NSURLRequest", "NSURLResponse","NSGeometry", "NSData", "NSThread", "NSDate","NSString","NSObject","NSDictionary","NSEnumerator","NSError","NSNotification"] }
+objc2-app-kit = { version = "0.3.2", default-features=false, features = ["std","NSApplication", "NSWindow", "NSView", "NSEvent", "NSResponder", "NSRunningApplication", "NSImage","NSGraphics","NSGraphicsContext","NSBitmapImageRep","NSImageRep","NSColorSpace"] }
+objc2-web-kit = { version = "0.3.2", default-features=false, features = ["std","objc2-app-kit","block2","WKNavigation","WKNavigationAction","WKFrameInfo","objc2-core-foundation","WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKUserScript", "WKNavigationDelegate", "WKScriptMessage", "WKScriptMessageHandler", "WKURLSchemeHandler", "WKURLSchemeTask", "WKWebsiteDataStore", "WKPreferences"] }
+block2 = "0.6.2"
+raw-window-handle = "0.6"
+dispatch2 = "0.3.1"

@@ -1,4 +1,4 @@
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use remakelive_host::{
         rpc,
@@ -38,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 fn main() {
-    eprintln!("Native Linux and Windows only")
+    eprintln!("Native desktop only")
 }

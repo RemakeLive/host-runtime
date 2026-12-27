@@ -429,3 +429,48 @@ impl Wake {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+struct Wake;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+impl Wake {
+    fn new() -> crate::native::Result<Self> {
+        use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+        let mtm = objc2::MainThreadMarker::new().ok_or("AppKit main thread required")?;
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        app.finishLaunching();
+        Ok(Self)
+    }
+    fn wake(&self) {
+        dispatch2::DispatchQueue::main().exec_async(||{
+            use objc2_app_kit::{NSApplication,NSEvent,NSEventType,NSEventModifierFlags};
+            use objc2_foundation::NSPoint;
+            let mtm=objc2::MainThreadMarker::new().expect("main dispatch queue");let app=NSApplication::sharedApplication(mtm);
+            if let Some(event)=NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(NSEventType::ApplicationDefined,NSPoint::new(0.,0.),NSEventModifierFlags::empty(),0.,0,None,0,0,0){app.postEvent_atStart(&event,false);}
+        });
+    }
+    fn wait(&self, flow: event_loop::ControlFlow) {
+        use objc2_app_kit::{NSApplication, NSEventMask};
+        use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
+        let mtm = objc2::MainThreadMarker::new().expect("AppKit event thread");
+        let app = NSApplication::sharedApplication(mtm);
+        let date = match flow {
+            event_loop::ControlFlow::Poll => NSDate::distantPast(),
+            event_loop::ControlFlow::Wait => NSDate::distantFuture(),
+            event_loop::ControlFlow::WaitUntil(d) => NSDate::dateWithTimeIntervalSinceNow(
+                d.saturating_duration_since(Instant::now()).as_secs_f64(),
+            ),
+        };
+        if let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+            NSEventMask::Any,
+            Some(&date),
+            unsafe { NSDefaultRunLoopMode },
+            true,
+        ) {
+            app.sendEvent(&event);
+        }
+    }
+}
