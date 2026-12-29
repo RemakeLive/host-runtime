@@ -329,6 +329,15 @@ pub mod event_loop {
     }
 }
 #[cfg(target_os = "linux")]
+fn gtk_timeout(remaining: std::time::Duration) -> std::time::Duration {
+    // glib 0.18 casts whole milliseconds to guint. Round up so the final
+    // fraction cannot become a ready source, and split very distant deadlines
+    // into bounded waits. WaitUntil keeps the original absolute deadline.
+    let millis = remaining.as_nanos().div_ceil(1_000_000);
+    std::time::Duration::from_millis(millis.min(u128::from(u32::MAX)) as u64)
+}
+
+#[cfg(target_os = "linux")]
 #[derive(Clone)]
 struct Wake(gtk::glib::MainContext, Arc<AtomicBool>);
 #[cfg(target_os = "linux")]
@@ -367,7 +376,7 @@ impl Wake {
                     return;
                 }
                 let source = gtk::glib::timeout_source_new(
-                    remaining,
+                    gtk_timeout(remaining),
                     None,
                     gtk::glib::Priority::DEFAULT,
                     || gtk::glib::ControlFlow::Break,
@@ -506,5 +515,45 @@ impl Wake {
                 app.sendEvent(&event);
             }
         });
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod gtk_wait_tests {
+    use super::{event_loop::ControlFlow, gtk_timeout, Wake};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn timeout_rounds_up_without_wrapping_the_glib_interval() {
+        let ms = Duration::from_millis(1);
+        let ns = Duration::from_nanos(1);
+        let limit = Duration::from_millis(u64::from(u32::MAX));
+        assert_eq!(gtk_timeout(Duration::ZERO), Duration::ZERO);
+        assert_eq!(gtk_timeout(ns), ms);
+        assert_eq!(gtk_timeout(ms), ms);
+        assert_eq!(gtk_timeout(ms + ns), ms * 2);
+        assert_eq!(gtk_timeout(limit), limit);
+        assert_eq!(gtk_timeout(limit + ms), limit);
+        assert_eq!(gtk_timeout(Duration::MAX), limit);
+    }
+
+    #[test]
+    fn isolated_context_does_not_spin_near_a_deadline() {
+        // A private GLib context has no GTK window traffic and needs no display.
+        let wake = Wake(gtk::glib::MainContext::new(), Default::default());
+        for micros in [750, 10_750] {
+            let deadline = Instant::now() + Duration::from_micros(micros);
+            let mut remaining = Vec::new();
+            loop {
+                wake.wait(ControlFlow::WaitUntil(deadline));
+                let left = deadline.saturating_duration_since(Instant::now());
+                remaining.push(left);
+                assert!(remaining.len() < 15, "remaining per wake: {remaining:?}");
+                if left.is_zero() {
+                    break;
+                }
+            }
+            eprintln!("wait {micros} us, remaining per wake: {remaining:?}");
+        }
     }
 }
